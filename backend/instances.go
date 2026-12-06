@@ -1347,12 +1347,20 @@ func resolveViewPayload(ctx context.Context, payload json.RawMessage) (json.RawM
 
 // trackSub gives the subscription with this callbackId the context it runs
 // in, ending whatever held that id before.
-func (ci *Instance) trackSub(callbackID int) context.Context {
+// maxSubsPerInstance caps live relay/store subscriptions per napp window:
+// each one holds a goroutine, sockets, and event delivery, so an unbounded
+// loop would exhaust the launcher.
+const maxSubsPerInstance = 64
+
+func (ci *Instance) trackSub(callbackID int) (context.Context, error) {
+	if n := ci.subs.Size(); n >= maxSubsPerInstance {
+		return nil, fmt.Errorf("too many live subscriptions (max %d)", maxSubsPerInstance)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	if old, loaded := ci.subs.LoadAndStore(callbackID, cancel); loaded {
 		old()
 	}
-	return ctx
+	return ctx, nil
 }
 
 // untrackSub ends the subscription with this callbackId.

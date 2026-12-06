@@ -7,6 +7,10 @@ import (
 	"fmt"
 )
 
+// isProdBuild marks a release build: shell resolution must not fall back to
+// the working directory, which a local attacker can seed.
+const isProdBuild = true
+
 // The two napp shells, one per kind of window. They go into the launcher
 // binary so a release build is one file that can open any napp.
 //

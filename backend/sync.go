@@ -227,7 +227,7 @@ func syncPair(
 		return nil
 	}
 
-	relays := sys.FetchOutboxRelays(ctx, author, 2)
+	relays := filterAllowedRelayURLs(ctx, sys.FetchOutboxRelays(ctx, author, 2))
 	var failures []string
 	for _, seg := range segments {
 		coveredDownTo, ok := fetchRange(ctx, relays, author, kind, seg[0], seg[1], 0, onEvent)
@@ -261,7 +261,7 @@ func syncPairLatest(
 
 	// bring the bound up to until, but no further down than limit events
 	if hasBound && until > b[1] {
-		relays = sys.FetchOutboxRelays(ctx, author, 2)
+		relays := filterAllowedRelayURLs(ctx, sys.FetchOutboxRelays(ctx, author, 2))
 		coveredDownTo, ok := fetchRange(ctx, relays, author, kind, b[1], until, limit, onEvent)
 		if !ok {
 			return fmt.Errorf("no relay answered for %d–%d", b[1], until)
@@ -303,7 +303,7 @@ func syncPairLatest(
 		top = oldestBound - 1
 	}
 	if relays == nil {
-		relays = sys.FetchOutboxRelays(ctx, author, 2)
+		relays = filterAllowedRelayURLs(ctx, sys.FetchOutboxRelays(ctx, author, 2))
 	}
 	reached, ok := fetchLatest(ctx, relays, author, kind, since, top, limit-have, onEvent)
 	if !ok {

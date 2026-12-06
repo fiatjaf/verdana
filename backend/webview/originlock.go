@@ -63,8 +63,11 @@ func ExpectedOrigin(rawURL string) string {
 
 // OriginGuardScript is the document-start check itself. It runs before any
 // storage/theme/bridge script: sets window.__nappOrigin, strips host-wide
-// bindings synchronously in subframes and off-origin documents, and reports
-// off-origin main-frame navigations via __verdana_nav_violation.
+// bindings — including the engine-level native transports
+// (window.webkit.messageHandlers / window.chrome.webview), which no plain
+// delete can reach, so they are redefined as unreachable — in subframes and
+// off-origin documents, and reports off-origin main-frame navigations via
+// __verdana_nav_violation.
 func OriginGuardScript(expectedOrigin string) string {
 	if expectedOrigin == "" {
 		return ""
@@ -79,12 +82,20 @@ func OriginGuardScript(expectedOrigin string) string {
 		"if (isTop && ok) return;" +
 		"try { delete window.__bridge_rpc; } catch (e) {}" +
 		"try { delete window.__verdana_prompt_answer; } catch (e) {}" +
+		"try { delete window.__verdana_rpc_token; } catch (e) {}" +
+		"try { delete window.__webview__; } catch (e) {}" +
+		// the engine's native message transports are host-wide and survive
+		// plain deletes: redefine them as unreachable in documents that must
+		// never reach the bridge (the napp's own top frame returns above)
+		"try { Object.defineProperty(window, 'webkit', { value: undefined, configurable: false }); } catch (e) {}" +
+		"try { Object.defineProperty(window, 'chrome', { value: undefined, configurable: false }); } catch (e) {}" +
+		"try { Object.defineProperty(window, 'external', { value: undefined, configurable: false }); } catch (e) {}" +
+		// report BEFORE stripping the reporter itself
 		"if (isTop && !ok && typeof window.__verdana_nav_violation === 'function') {" +
 		"try { window.__verdana_nav_violation(); } catch (e) {}" +
 		"}" +
 		"try { delete window.__verdana_nav_violation; } catch (e) {}" +
-		"try { delete window.__webview__; } catch (e) {}" +
-		"})();"
+		"})()"
 }
 
 // GateToExpectedOrigin wraps a document-start script so it executes only in

@@ -44,10 +44,14 @@ type usageKey struct {
 }
 
 // usageID is the key as state.json files it, same shape as RuleKey.ruleID:
-// napp ids and action names are whatever the network said, so the parts are
-// joined with a separator neither can hold.
+// parts are percent-escaped before joining, so the serialization is
+// injective (the old lossy join mapped distinct keys onto one another).
 func (k usageKey) usageID() string {
-	return strings.Join([]string{k.Napp, k.Action, k.Target}, "\x1f")
+	return strings.Join([]string{
+		escapeKeyPart(k.Napp),
+		escapeKeyPart(k.Action),
+		escapeKeyPart(k.Target),
+	}, "\x1f")
 }
 
 func usageKeyFromID(id string) usageKey {
@@ -55,7 +59,7 @@ func usageKeyFromID(id string) usageKey {
 	for len(parts) < 3 {
 		parts = append(parts, "")
 	}
-	return usageKey{Napp: parts[0], Action: parts[1], Target: parts[2]}
+	return usageKey{Napp: unescapeKeyPart(parts[0]), Action: unescapeKeyPart(parts[1]), Target: unescapeKeyPart(parts[2])}
 }
 
 // recordActionUse counts a dispatch: napp A fired action X and it was handled

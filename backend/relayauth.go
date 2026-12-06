@@ -17,22 +17,11 @@ func signRelayAuth(ctx context.Context, evt *nostr.Event) error {
 	return k.SignEvent(ctx, evt)
 }
 
-// applyReadAuth decides whether relays that answer "auth-required:" to a
-// query or a subscription get an AUTH: only with someone logged in and the
-// user having explicitly opted in. Read auth defaults OFF so untrusted napps
-// cannot silently trigger NIP-42 kind:22242 signing against arbitrary relays.
-func applyReadAuth() {
-	stateMu.Lock()
-	on := state.ReadAuth
-	stateMu.Unlock()
-
-	k, _ := currentKeyer()
-	if k != nil && on {
-		sys.Pool.AuthRequiredHandler = signRelayAuth
-	} else {
-		sys.Pool.AuthRequiredHandler = nil
-	}
-}
+// applyReadAuth is kept for call-site compatibility and does nothing: the
+// pool's AuthRequiredHandler is installed once (see initSystem) as a closure
+// that checks ReadAuth() and the current keyer dynamically, so flipping the
+// setting needs no unsynchronized handler mutation (F-23).
+func applyReadAuth() {}
 
 // ReadAuth is whether relays that ask for it get authenticated to when reading.
 func ReadAuth() bool {

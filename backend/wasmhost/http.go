@@ -215,6 +215,12 @@ func isForbiddenIP(ip net.IP) bool {
 	addr = addr.Unmap()
 	if addr.Is4() {
 		v4 := addr.As4()
+		// RFC 1122 "this network" 0.0.0.0/8 (e.g. 0.1.2.3 routes to
+		// loopback on Linux) and the limited broadcast 255.255.255.255 are
+		// not covered by the flag helpers below.
+		if v4[0] == 0 || (v4[0] == 255 && v4[1] == 255 && v4[2] == 255 && v4[3] == 255) {
+			return true
+		}
 		raw := net.IP(v4[:])
 		return raw.IsLoopback() || raw.IsLinkLocalUnicast() || raw.IsLinkLocalMulticast() || raw.IsMulticast() || raw.IsUnspecified()
 	}

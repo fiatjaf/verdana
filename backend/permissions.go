@@ -88,9 +88,24 @@ func (k RuleKey) String() string {
 // ruleID is the key as state.json files it. Napp ids and action names are
 // network-controlled, so embedded \x1f bytes are stripped before joining to
 // prevent a crafted napp id or subject from colliding with another key.
+func escapeKeyPart(s string) string {
+	return strings.NewReplacer("%", "%25", "\x1f", "%1F").Replace(s)
+}
+
+func unescapeKeyPart(s string) string {
+	return strings.NewReplacer("%1F", "\x1f", "%25", "%").Replace(s)
+}
+
 func (k RuleKey) ruleID() string {
-	clean := func(s string) string { return strings.ReplaceAll(s, "\x1f", "") }
-	return strings.Join([]string{clean(k.Napp), clean(string(k.Permission)), clean(k.Subject)}, "\x1f")
+	// injective: parts are percent-escaped before joining on \x1f, so no
+	// pair of distinct keys can serialize to the same id (the old strip-\x1f
+	// scheme mapped a\x1f and a to the same rule). Rules saved by older
+	// builds keep their old ids and simply re-prompt.
+	return strings.Join([]string{
+		escapeKeyPart(k.Napp),
+		escapeKeyPart(string(k.Permission)),
+		escapeKeyPart(k.Subject),
+	}, "\x1f")
 }
 
 func ruleKeyFromID(id string) RuleKey {

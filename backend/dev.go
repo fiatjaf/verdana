@@ -546,6 +546,13 @@ func serveDevFile(wr http.ResponseWriter, r *http.Request) {
 		http.NotFound(wr, r)
 		return
 	}
+	// path.Clean only understands '/' as a separator: a %5c-encoded '\'
+	// (or a NUL) in the request would survive this and, joined below, walk
+	// out of the napp folder on Windows. Refuse it outright.
+	if strings.ContainsAny(f, "\\\x00") {
+		http.NotFound(wr, r)
+		return
+	}
 	key := path.Clean("/" + f)
 	if strings.Contains(key, "/.") {
 		// hidden files are left out of what gets published (readDevFolder):
@@ -553,7 +560,12 @@ func serveDevFile(wr http.ResponseWriter, r *http.Request) {
 		http.NotFound(wr, r)
 		return
 	}
-	filePath := filepath.Join(d.dir, filepath.FromSlash(strings.TrimPrefix(key, "/")))
+	rel := filepath.FromSlash(strings.TrimPrefix(key, "/"))
+	if !filepath.IsLocal(rel) {
+		http.NotFound(wr, r)
+		return
+	}
+	filePath := filepath.Join(d.dir, rel)
 	file, err := os.Open(filePath)
 	if err == nil {
 		info, statErr := file.Stat()

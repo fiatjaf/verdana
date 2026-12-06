@@ -291,7 +291,15 @@
 
     if (typeof window.__bridge_rpc === "function") {
       const bound = window.__bridge_rpc
-      return (method, params) => bound(method, encode(params)).then(decode)
+      // The native transport under this binding is host-wide (every frame of
+      // every document in the window can postMessage it), so the shell hands
+      // the page a capability secret and expects it on every call. Capture
+      // and delete immediately: nothing left on window for a frame or a
+      // navigated-away document to reuse.
+      const token = typeof window.__verdana_rpc_token === "string" ? window.__verdana_rpc_token : ""
+      try { delete window.__verdana_rpc_token } catch {}
+      try { delete window.__bridge_rpc } catch {}
+      return (method, params) => bound(token, method, encode(params)).then(decode)
     }
 
     const port = window.__verdanaHost

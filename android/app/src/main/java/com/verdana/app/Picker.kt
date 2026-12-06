@@ -36,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 // A picker is a napp window before it runs any napp: the backend opened it to
 // ask which napp handles an action, and it shows the napps that could as a
@@ -252,18 +253,24 @@ private fun PickerCell(opt: PromptOption, theme: Theme, onClick: () -> Unit) {
 // a tile when it has none.
 @Composable
 private fun PickerIcon(opt: PromptOption, theme: Theme) {
-    val img: ImageBitmap? = remember(opt.icon) {
-        if (opt.icon.isBlank()) null else try {
-            val bytes = Base64.decode(opt.icon, Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-        } catch (_: Exception) {
-            null
+    var img by remember(opt.icon) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(opt.icon) {
+        if (opt.icon.isNotBlank()) {
+            val decoded = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    val bytes = Base64.decode(opt.icon, Base64.DEFAULT)
+                    bytes.decodeSafeImageBitmap()
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            img = decoded
         }
     }
     val shape = RoundedCornerShape(10.dp)
     if (img != null) {
         Image(
-            bitmap = img,
+            bitmap = img!!,
             contentDescription = null,
             modifier = Modifier.size(56.dp).clip(shape),
             contentScale = ContentScale.Crop,

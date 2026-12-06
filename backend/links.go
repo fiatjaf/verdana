@@ -89,6 +89,13 @@ type linkEntry struct {
 // openNostrAppsLink reads the fragment's params in order: each app= starts a
 // napp, each action= goes to the napp before it, or to whoever the user
 // picks when no napp came before it.
+// A link can name several napps and fire several actions each; the caps
+// keep one hostile link from chain-launching dozens of downloads or actions.
+const (
+	maxLinkApps    = 5
+	maxLinkActions = 16
+)
+
 func openNostrAppsLink(fragment string) error {
 	var entries []linkEntry
 	var loose []ShortcutAction
@@ -99,7 +106,7 @@ func openNostrAppsLink(fragment string) error {
 		}
 		switch key {
 		case "app":
-			if value != "" {
+			if value != "" && len(entries) < maxLinkApps {
 				entries = append(entries, linkEntry{ref: strings.TrimPrefix(value, "nostr:")})
 			}
 		case "action":
@@ -108,8 +115,10 @@ func openNostrAppsLink(fragment string) error {
 				continue
 			}
 			if len(entries) == 0 {
-				loose = append(loose, act)
-			} else {
+				if len(loose) < maxLinkActions {
+					loose = append(loose, act)
+				}
+			} else if len(entries[len(entries)-1].actions) < maxLinkActions {
 				entries[len(entries)-1].actions = append(entries[len(entries)-1].actions, act)
 			}
 		}
@@ -196,42 +205,70 @@ func previewAndDispatch(ctx context.Context, e linkEntry) error {
 	if err != nil {
 		return err
 	}
-	if devLookup(n.ID) == nil {
-		if local, ok := InstalledNapp(n.ID); ok {
-			n = local
-		} else {
-			if !confirmLinkPreview(n) {
-				return errors.New("opening link napp was denied")
-			}
-			if err := downloadPreview(ctx, n); err != nil {
-				return err
-			}
-		}
-	}
 
 	actions := make([]ShortcutAction, len(e.actions))
 	for i, act := range e.actions {
 		actions[i] = resolveLinkAction(ctx, act)
 	}
+
+	if devLookup(n.ID) != nil {
+		// a dev napp the user loaded themselves: same trust as running it
+		// from the Dev tab, no link prompt
+		return openAndDispatch(ctx, n, actions)
+	}
+
+	if _, installed := InstalledNapp(n.ID); !installed {
+		if !confirmLinkPreview(n, actions, false) {
+			return errors.New("opening link napp was denied")
+		}
+		if err := downloadPreview(ctx, n); err != nil {
+			return err
+		}
+		return openAndDispatch(ctx, n, actions)
+	}
+
+	// installed, and the link carries attacker-chosen actions: those are
+	// dispatched into the napp as if the napp itself asked — confirm first
+	if len(actions) > 0 {
+		if !confirmLinkPreview(n, actions, true) {
+			return errors.New("dispatching link actions was denied")
+		}
+	}
 	return openAndDispatch(ctx, n, actions)
 }
 
-// confirmLinkPreview asks the user before downloading and executing an
-// uninstalled napp referenced by an external nostrapps.com deep link.
-func confirmLinkPreview(n Napp) bool {
+// confirmLinkPreview asks the user before an external nostrapps.com deep
+// link downloads and runs an uninstalled napp (installed=false) or fires
+// attacker-chosen actions into an installed one (installed=true). The
+// action names are shown: the prompt is the only thing standing between a
+// web page and code execution or privileged dispatch.
+func confirmLinkPreview(n Napp, actions []ShortcutAction, installed bool) bool {
 	label := n.Label()
 	if label == "" {
 		label = n.ID
 	}
-	detail := "A link wants to download and run “" + label + "”, which is not installed on this device."
+	var title, detail string
+	if installed {
+		title = "Run actions from link?"
+		detail = "A link wants to run the following actions in “" + label + "”, which is installed on this device."
+	} else {
+		title = "Open untrusted napp from link?"
+		detail = "A link wants to download and run “" + label + "”, which is not installed on this device."
+	}
 	if n.AuthorName != "" {
 		detail += " Published by " + n.AuthorName + "."
 	}
-	p := newPrompt("launcher", "Open untrusted napp from link?", PromptBody{
-		Detail: detail,
-		Code:   n.ID,
-	}, nil)
-	log.Info().Str("napp", n.ID).Msg("asking user before previewing napp from link")
+	body := PromptBody{Detail: detail, Code: n.ID}
+	if len(actions) > 0 {
+		lines := make([]string, 0, len(actions))
+		for _, a := range actions {
+			lines = append(lines, a.Type)
+		}
+		body.Sections = []PromptSection{{Heading: "Actions it will run", Lines: lines}}
+	}
+	p := newPrompt("launcher", title, body, nil)
+	log.Info().Str("napp", n.ID).Int("actions", len(actions)).
+		Bool("installed", installed).Msg("asking user before running a link's napp/actions")
 	enqueuePrompt(p)
 	return p.wait().OK
 }

@@ -194,7 +194,9 @@ func main() {
 }
 
 func setTab(t int) {
+	ui.mu.Lock()
 	ui.tab = t
+	ui.mu.Unlock()
 	home.reset()
 	if t != tabExtra {
 		clearExtraTab()
@@ -205,7 +207,9 @@ func setTab(t int) {
 }
 
 func setConfirmLogout(v bool) {
+	ui.mu.Lock()
 	ui.confirmLogout = v
+	ui.mu.Unlock()
 	if gioWin != nil {
 		gioWin.Invalidate()
 	}

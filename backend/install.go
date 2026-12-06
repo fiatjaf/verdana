@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"verdana/backend/wasmhost"
 )
 
 // refreshInstalled republishes the installed list into the launcher state.
@@ -79,6 +81,16 @@ func Uninstall(id string) {
 	log.Info().Str("napp", id).Msg("uninstalling napp")
 	setBusy(id, true)
 	defer setBusy(id, false)
+
+	// windows first: an uninstalled napp must not keep live RPC access and
+	// re-persist the storage/rules/records this call is about to delete.
+	// WindowClosed is called synchronously after the close request — a real
+	// shell fires it again on exit and that second call is a no-op, but a
+	// shell-less window (or a hung shell) must not keep RPC access alive.
+	for _, ci := range runningForNapp(id) {
+		ci.Close()
+		WindowClosed(ci.instance)
+	}
 
 	os.RemoveAll(nappBaseDir(id))
 
@@ -258,20 +270,31 @@ var blobAttemptTimeout = 20 * time.Second
 
 // downloadBlob fetches a blob from the first server that has it and verifies
 // it against its hash before returning it. Every server gets its own deadline,
-// so an unreachable or stalling one is skipped rather than waited out.
+// so an unreachable or stalling one is skipped rather than waited out. The
+// blob servers come from napp-authored events, so every dial goes through the
+// same guarded client the wasm fetch uses — dial-time checks keep loopback,
+// link-local and metadata addresses out of reach however the server spelled
+// them, including across redirects.
 func downloadBlob(ctx context.Context, servers []string, sha string) ([]byte, error) {
 	log.Debug().Str("sha256", sha).Int("servers", len(servers)).Msg("downloading blob")
 	var lastErr error = errors.New("no servers")
 	for _, srv := range servers {
 		attemptCtx, cancel := context.WithTimeout(ctx, blobAttemptTimeout)
 
-		req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, srv+"/"+sha, nil)
+		target := srv + "/" + sha
+		if _, err := wasmhost.ValidateWebURL(target); err != nil {
+			cancel()
+			lastErr = err
+			log.Debug().Str("server", srv).Err(err).Msg("blob server url refused")
+			continue
+		}
+		req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, target, nil)
 		if err != nil {
 			cancel()
 			lastErr = err
 			continue
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := wasmhost.GuardedHTTPClient().Do(req)
 		if err != nil {
 			cancel()
 			log.Debug().Str("server", srv).Err(err).Msg("blob download failed")

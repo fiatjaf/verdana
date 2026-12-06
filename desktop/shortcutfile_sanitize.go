@@ -17,7 +17,7 @@ func psSingleQuote(s string) string {
 
 // buildWindowsShortcutPS constructs the PowerShell script that writes a .lnk
 // shortcut. Every interpolated argument uses psSingleQuote directly without
-// outer quotes (wrapping psSingleQuote in '...' previously produced ''...''
+// outer quotes (wrapping psSingleQuote in '...' previously produced ”...”
 // and left arbitrary tokens unquoted in PowerShell).
 func buildWindowsShortcutPS(target, exe, token, iconPath string) string {
 	iconStmt := ""

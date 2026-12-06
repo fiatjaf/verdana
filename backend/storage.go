@@ -76,7 +76,10 @@ func loadStorage(nappID string) *nappStorage {
 	// read the JSON file into memory on first access; fall back to the legacy
 	// unsuffixed filename once if a pre-migration file exists on disk.
 	raw, err := os.ReadFile(storageFileFor(nappID))
-	if err != nil && os.IsNotExist(err) {
+	// the legacy fallback runs only when the id itself is already safe: a
+	// new napp whose id contains unsafe characters must not be able to read
+	// (or, in deleteStorage, delete) a pre-migration napp's file by collision
+	if err != nil && os.IsNotExist(err) && safeStoragePrefix(nappID) == nappID {
 		raw, err = os.ReadFile(legacyStorageFileFor(nappID))
 	}
 	if err == nil && len(raw) > 0 {
@@ -98,7 +101,9 @@ func loadStorage(nappID string) *nappStorage {
 func deleteStorage(nappID string) {
 	storages.Delete(nappID)
 	_ = os.Remove(storageFileFor(nappID))
-	_ = os.Remove(legacyStorageFileFor(nappID))
+	if safeStoragePrefix(nappID) == nappID {
+		_ = os.Remove(legacyStorageFileFor(nappID))
+	}
 }
 
 // storageSnapshot returns a copy of a napp's store for injection at

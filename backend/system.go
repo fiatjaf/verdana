@@ -1,9 +1,12 @@
 package backend
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 
+	"fiatjaf.com/nostr"
 	"fiatjaf.com/nostr/sdk"
 	bolt_kv "fiatjaf.com/nostr/sdk/kvstore/bbolt"
 )
@@ -29,6 +32,16 @@ func initSystem(dataDir string) (func(), error) {
 	sys.Pool.QueryMiddleware = sys.TrackQueryAttempts
 	sys.Pool.EventMiddleware = sys.TrackEventHintsAndRelays
 	sys.Pool.DuplicateMiddleware = sys.TrackEventRelaysD
+
+	// installed once, decided dynamically: the closure reads the current
+	// ReadAuth setting and keyer at AUTH time, so flipping the setting needs
+	// no unsynchronized mutation of the pool's handler field (F-23)
+	sys.Pool.AuthRequiredHandler = func(ctx context.Context, evt *nostr.Event) error {
+		if !ReadAuth() {
+			return errors.New("read auth disabled")
+		}
+		return signRelayAuth(ctx, evt)
+	}
 
 	log.Info().Msg("system initialized")
 	return closeEventStore, nil

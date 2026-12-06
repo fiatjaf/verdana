@@ -41,10 +41,24 @@ func TestOriginGuardScript(t *testing.T) {
 		"delete window.__webview__",
 		"window.top === window",
 		"location.origin",
+		// F-15: the engine-level native transports must be neutralized in
+		// subframes/off-origin documents, and the rpc capability token must
+		// never survive there.
+		"delete window.__verdana_rpc_token",
+		"Object.defineProperty(window, 'webkit'",
+		"Object.defineProperty(window, 'chrome'",
+		"Object.defineProperty(window, 'external'",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("guard script missing %q", want)
 		}
+	}
+	// the off-origin report must be invoked before the reporter itself is
+	// stripped, or violations are never seen by the shell
+	reportCall := strings.Index(s, "window.__verdana_nav_violation()")
+	reportDelete := strings.Index(s, "delete window.__verdana_nav_violation")
+	if reportCall == -1 || reportDelete == -1 || reportCall > reportDelete {
+		t.Errorf("guard must report the violation before deleting the reporter (call@%d, delete@%d)", reportCall, reportDelete)
 	}
 	if OriginGuardScript("") != "" {
 		t.Error("empty expected origin should give an empty script")

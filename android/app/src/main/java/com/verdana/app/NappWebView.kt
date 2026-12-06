@@ -126,14 +126,44 @@ class NappWebView(
             },
         )
 
+        // isForbiddenRequestHost names the hosts a web napp must not reach
+        // from its webview: the phone's own services and the emulator host.
+        // The release network security config already denies cleartext
+        // everywhere except these — this keeps even the allowlisted hosts
+        // out of a napp's reach.
+        fun isForbiddenRequestHost(url: android.net.Uri): Boolean {
+            val host = url.host?.trimEnd('.')?.lowercase() ?: return false
+            return host == "localhost" ||
+                host.endsWith(".localhost") ||
+                host.startsWith("127.") ||
+                host == "0.0.0.0" ||
+                host.startsWith("0.") ||
+                host == "[::1]" || host == "::1" ||
+                host.startsWith("169.254.")
+        }
+
+        fun forbiddenResponse(): android.webkit.WebResourceResponse =
+            android.webkit.WebResourceResponse(
+                "text/plain", "utf-8", 403, "Forbidden",
+                emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)),
+            )
+
         view.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
                 v: WebView,
                 request: WebResourceRequest,
             ): WebResourceResponse? =
-                // only the napp's own origin is its files: anything else
-                // (an api, an avatar host) goes to the network as asked
-                if (isNappOrigin(request.url)) serve(request.url.path ?: "/") else null
+                when {
+                    // only the napp's own origin is its files
+                    isNappOrigin(request.url) -> serve(request.url.path ?: "/")
+                    // a web napp must not probe the phone's (or the
+                    // emulator host's) local services over cleartext:
+                    // loopback, 0.0.0.0/8 and link-local are refused
+                    // outright (F-07); everything else goes to the network
+                    // as asked, TLS or not, per the network security config
+                    isForbiddenRequestHost(request.url) -> forbiddenResponse()
+                    else -> null
+                }
 
             override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
                 // Only the napp's exact origin may navigate the main frame.

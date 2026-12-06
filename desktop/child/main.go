@@ -1,6 +1,9 @@
 package main
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net"
@@ -60,6 +63,16 @@ var (
 	// on screen is not the napp, whatever it looks like.
 	navViolated atomic.Bool
 
+	// rpcSecret is the per-window capability token authorizing bridge RPCs.
+	// go-webview's native message handlers (window.webkit.messageHandlers /
+	// window.chrome.webview) are host-wide: every frame of every document
+	// this window loads can postMessage them, whatever its origin. Only the
+	// napp's own top-frame document receives the secret (via the gated init
+	// below), and rpcBound refuses calls that do not carry it — so a
+	// cross-origin iframe or a navigated-away page is left with a useless
+	// transport.
+	rpcSecret string
+
 	// wRef is the window itself, set once in main before the event loop
 	// runs and only read afterwards.
 	wRef webview.WebView
@@ -96,6 +109,12 @@ func main() {
 
 	runtime.LockOSThread()
 
+	var secretBytes [16]byte
+	if _, err := rand.Read(secretBytes[:]); err != nil {
+		log.Fatal().Err(err).Msg("crypto/rand failed")
+	}
+	rpcSecret = hex.EncodeToString(secretBytes[:])
+
 	w := webview.New(os.Getenv("WEBVIEW_DEBUG") == "true")
 	wRef = w
 	w.SetTitle(windowTitle(meta.Name, os.Getenv("VERDANA_INSTANCE_ID")))
@@ -116,13 +135,17 @@ func main() {
 
 	// window.name is where bridge.js picks up window.napp.instance, and it
 	// survives same-origin navigations — so a reload keeps the instance id.
-	// window.__nappTheme is where bridge.js picks the launcher's theme up on
-	// every (re)load, so a napp that reloads itself stays in sync.
+	// window.__verdana_rpc_token is the capability secret bridge.js captures
+	// and deletes at document start: every __bridge_rpc call must carry it,
+	// and only this gated script — top frame of the expected origin — ever
+	// receives it. window.__nappTheme is where bridge.js picks the launcher's
+	// theme up on every (re)load, so a napp that reloads itself stays in sync.
 	// window.__nappStorage seeds the localStorage shim: the file is the
 	// per-nappId JSON store the backend persists (native localStorage would
 	// be a fresh empty origin on every launch, random port each time).
 	w.Init(nappbridge.GateToExpectedOrigin(
 		"window.name = " + jsString(meta.Instance) + ";" +
+			"window.__verdana_rpc_token = " + jsString(rpcSecret) + ";" +
 			"window.__nappDomains = " + jsStringSlice(meta.Requires) + ";" +
 			storageInitScript(os.Getenv("VERDANA_NAPP_STORAGE_FILE")) +
 			themeInitScript(meta.Theme, meta.ThemeVars),
@@ -132,8 +155,9 @@ func main() {
 		w.Init(nappbridge.GateToExpectedOrigin(kit))
 	}
 
-	// the very same bridge.js the Android app injects
-	w.Init(nappbridge.JS())
+	// the very same bridge.js the Android app injects — gated to the napp's
+	// own top frame, matching Android's per-origin injection scoping
+	w.Init(nappbridge.GateToExpectedOrigin(nappbridge.JS()))
 
 	w.Navigate(url)
 
@@ -266,9 +290,17 @@ func startNappServer(root string) string {
 	return "http://" + ln.Addr().String() + "/"
 }
 
-func rpcBound(method string, params string) string {
+// rpcBound is the bound call bridge.js makes for every window.nostr /
+// window.nostrdb / window.napp RPC. token must be the per-window capability
+// secret (rpcSecret): the native transport underneath this binding is
+// host-wide — reachable from any frame or document the window ever loads —
+// so the token is what makes the binding mean "the napp" and nothing else.
+func rpcBound(token string, method string, params string) string {
 	if navViolated.Load() {
 		return `{"__bridge_error":"this window left the napp origin; the bridge is off"}`
+	}
+	if subtle.ConstantTimeCompare([]byte(token), []byte(rpcSecret)) != 1 {
+		return `{"__bridge_error":"unauthorized bridge call"}`
 	}
 	result, err := rpc(method, params)
 	if err != nil {
@@ -310,11 +342,19 @@ func reader(w webview.WebView) {
 				ch <- m
 			}
 		case "eval":
+			// after a violation the document is not the napp: nothing the
+			// launcher evals there is instruction-following code
+			if navViolated.Load() {
+				continue
+			}
 			code := m.Code
 			w.Dispatch(func() { w.Eval(code) })
 		case "action":
 			// the launcher routed an action here: hand it to the napp's
 			// registered handler (idx) and/or its popstate listener
+			if navViolated.Load() {
+				continue
+			}
 			idx := "null"
 			if m.Idx != nil {
 				idx = strconv.Itoa(*m.Idx)
@@ -330,7 +370,10 @@ func reader(w webview.WebView) {
 		case "theme":
 			// the launcher switched theme: apply it now, and make it the value
 			// future page loads in this window start from
-			init := themeInitScript(m.Method, m.Params)
+			if navViolated.Load() {
+				continue
+			}
+			init := nappbridge.GateToExpectedOrigin(themeInitScript(m.Method, m.Params))
 			vars := m.Params
 			if vars == "" {
 				vars = "{}"
@@ -350,6 +393,9 @@ func reader(w webview.WebView) {
 }
 
 func writeMsg(m wireMsg) {
+	if outEnc == nil {
+		return // no live launcher pipe (tests): nowhere to write
+	}
 	outMu.Lock()
 	defer outMu.Unlock()
 	outEnc.Encode(m)

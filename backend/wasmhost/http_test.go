@@ -125,26 +125,30 @@ func TestHTTPFetch(t *testing.T) {
 
 func TestIsForbiddenIP(t *testing.T) {
 	for ip, want := range map[string]bool{
-		"127.0.0.1":               true,
-		"::1":                     true,
-		"0.0.0.0":                 true,
-		"::":                      true,
-		"169.254.169.254":         true,
-		"fe80::1":                 true,
-		"224.0.0.1":               true,
-		"ff02::1":                 true,
-		"::ffff:127.0.0.1":        true,
-		"::ffff:169.254.169.254":  true,
-		"::127.0.0.1":             true,
-		"::169.254.169.254":       true,
-		"64:ff9b::127.0.0.1":      true,
+		"127.0.0.1":                true,
+		"::1":                      true,
+		"0.0.0.0":                  true,
+		"0.1.2.3":                  true, // RFC 1122 0.0.0.0/8 routes to loopback
+		"255.255.255.255":          true, // limited broadcast
+		"::ffff:0.1.2.3":           true, // v4-mapped 0.0.0.0/8
+		"64:ff9b::0.1.2.3":         true, // NAT64 0.0.0.0/8
+		"::":                       true,
+		"169.254.169.254":          true,
+		"fe80::1":                  true,
+		"224.0.0.1":                true,
+		"ff02::1":                  true,
+		"::ffff:127.0.0.1":         true,
+		"::ffff:169.254.169.254":   true,
+		"::127.0.0.1":              true,
+		"::169.254.169.254":        true,
+		"64:ff9b::127.0.0.1":       true,
 		"64:ff9b::169.254.169.254": true,
-		"64:ff9b:1::127.0.0.1":    true,
-		"8.8.8.8":                 false,
-		"192.168.1.10":            false,
-		"10.0.0.2":                false,
-		"2620:0:2d0:200::7":       false,
-		"64:ff9b::8.8.8.8":        false,
+		"64:ff9b:1::127.0.0.1":     true,
+		"8.8.8.8":                  false,
+		"192.168.1.10":             false,
+		"10.0.0.2":                 false,
+		"2620:0:2d0:200::7":        false,
+		"64:ff9b::8.8.8.8":         false,
 	} {
 		if got := isForbiddenIP(net.ParseIP(ip)); got != want {
 			t.Errorf("isForbiddenIP(%s) = %v, want %v", ip, got, want)

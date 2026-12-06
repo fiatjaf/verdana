@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	neturl "net/url"
 	"path"
 	"slices"
@@ -95,10 +96,20 @@ func isWindowsReservedName(stem string) bool {
 // saveFileForNapp hands the bytes a napp gave us to the platform. The data
 // arrives base64-encoded because that's all a JSON rpc can carry (bridge.js
 // encodes Blobs/ArrayBuffers before sending).
+// maxSaveFileBytes caps one napp.saveFile payload. The base64 text itself is
+// rejected before decoding in bridge.go; this is the belt to that suspenders.
+const maxSaveFileBytes = 64 << 20
+
 func saveFileForNapp(name string, dataB64 string) (map[string]any, error) {
+	if base64.StdEncoding.DecodedLen(len(dataB64)) > maxSaveFileBytes {
+		return nil, fmt.Errorf("file exceeds the %dMB save limit", maxSaveFileBytes>>20)
+	}
 	data, err := base64.StdEncoding.DecodeString(dataB64)
 	if err != nil {
 		return nil, errors.New("invalid file data")
+	}
+	if len(data) > maxSaveFileBytes {
+		return nil, fmt.Errorf("file exceeds the %dMB save limit", maxSaveFileBytes>>20)
 	}
 	saved, err := host.SaveFile(SanitizeFilename(name), data)
 	if err != nil {

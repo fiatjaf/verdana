@@ -151,10 +151,16 @@ func Load(path string, nowMS func() float64, call func(method string, params []b
 // the compiler's code is built for it, and the interpreter is two orders of
 // magnitude slower — a frame of an egui napp takes over half a second. So on
 // the 64-bit phones the compiler is asked for by name.
+// maxWasmMemoryPages caps a module's linear memory at 256 MiB (4096 x
+// 64 KiB pages): without it a malicious module grows memory until the OS
+// OOM-killer takes the whole launcher down - on Android, where the runtime
+// is in-process, that is the entire app.
+const maxWasmMemoryPages = 4096
+
 func runtimeConfig() wazero.RuntimeConfig {
-	cfg := wazero.NewRuntimeConfig()
+	cfg := wazero.NewRuntimeConfig().WithMemoryLimitPages(maxWasmMemoryPages)
 	if runtime.GOOS == "android" && (runtime.GOARCH == "arm64" || runtime.GOARCH == "amd64") {
-		cfg = wazero.NewRuntimeConfigCompiler()
+		cfg = wazero.NewRuntimeConfigCompiler().WithMemoryLimitPages(maxWasmMemoryPages)
 	}
 	if compileCache != nil {
 		cfg = cfg.WithCompilationCache(compileCache)
@@ -357,7 +363,9 @@ func (n *Napp) say(offset, length int32) {
 		return
 	}
 	mem := n.mod.Memory()
-	if uint64(offset)+uint64(length) > uint64(mem.Size()) {
+	// offsets arrive as i32 from the module: reinterpret through uint32 so a
+	// negative i32 cannot sign-extend into a huge uint64 and wrap the check
+	if uint64(uint32(offset))+uint64(uint32(length)) > uint64(mem.Size()) {
 		return
 	}
 	b, ok := mem.Read(uint32(offset), uint32(length))

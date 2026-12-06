@@ -440,7 +440,7 @@ class NappActivity : ComponentActivity() {
             } catch (e: Exception) {
                 null
             }
-            val icon = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+            val icon = bytes?.decodeSafeBitmap()
             withContext(Dispatchers.Main) {
                 if (!isFinishing && !isDestroyed) applyTaskDescription(label, icon)
             }

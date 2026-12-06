@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strings"
 
+	"fiatjaf.com/nostr"
+
 	"verdana/backend/wasmhost"
 )
 
@@ -48,4 +50,25 @@ func isAllowedRelayURL(ctx context.Context, raw string) error {
 		}
 	}
 	return nil
+}
+
+// filterAllowedRelayURLs drops relay URLs a napp or a remote event must not
+// aim the launcher at (loopback, link-local / cloud metadata, multicast,
+// NAT64 embeddings), normalizing the survivors. Anything refused is logged;
+// an empty result means "no usable relays", which callers surface as such.
+func filterAllowedRelayURLs(ctx context.Context, urls []string) []string {
+	out := make([]string, 0, len(urls))
+	for _, raw := range urls {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			continue
+		}
+		norm := nostr.NormalizeURL(u)
+		if err := isAllowedRelayURL(ctx, norm); err != nil {
+			log.Warn().Err(err).Str("relay", norm).Msg("refused forbidden relay address")
+			continue
+		}
+		out = append(out, norm)
+	}
+	return out
 }
