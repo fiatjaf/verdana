@@ -217,7 +217,7 @@ func (s *subscription) drive(ctx context.Context, url string, filter nostr.Filte
 						s.relayEosed()
 					}
 				case reason := <-sub.ClosedReason:
-					if strings.HasPrefix(reason, "auth-required:") && !hasAuthed {
+					if strings.HasPrefix(reason, "auth-required:") && ReadAuth() && !hasAuthed {
 						if err := relay.Auth(ctx, sys.Pool.AuthRequiredHandler); err == nil {
 							hasAuthed = true
 							goto subscribe

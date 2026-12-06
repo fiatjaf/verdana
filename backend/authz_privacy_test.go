@@ -47,7 +47,9 @@ func TestHighImpactSignKindNeverAutoApproved(t *testing.T) {
 		0, 3, 10002, 10063, 22242, 24133, 27235, 35130, 35131, 35133,
 		// Pass-1 F-01 additions: deletion, wallet-draining, DM and Blossom
 		// kinds must never ride a blanket PermSign allow
+		4,     // NIP-04 legacy DM
 		5,     // NIP-09 event deletion
+		9321,  // NIP-61 nutzap transfer
 		13,    // NIP-59 seal
 		1059,  // NIP-59 gift wrap
 		7375,  // NIP-60 ecash token

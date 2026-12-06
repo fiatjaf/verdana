@@ -540,6 +540,12 @@ func serveDevRootFile(wr http.ResponseWriter, r *http.Request) {
 func serveDevFile(wr http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/dev/")
 	id, f, _ := strings.Cut(rest, "/")
+	// the napp root itself ("/dev/<id>/") is its entrypoint: without this,
+	// f == "" makes rel == "" (IsLocal false) and the root 404s (F-21 fix
+	// regression caught in senior-dev verification)
+	if f == "" {
+		f = "index.html"
+	}
 
 	d := devLookup(id)
 	if d == nil || d.source != "folder" {

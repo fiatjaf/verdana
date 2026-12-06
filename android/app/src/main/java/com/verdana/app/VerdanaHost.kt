@@ -264,7 +264,6 @@ object VerdanaHost : UI {
             val current = Mobile.currentPrompt()
             val p = parsePrompt(current)
             prompt = p
-            prompt = p
             // A question a napp asked belongs over that napp's window, and a
             // question nobody is looking at cannot be answered: bring its
             // window to the front, the way the old tab switcher used to
@@ -309,7 +308,10 @@ object VerdanaHost : UI {
         val uri = android.net.Uri.parse(url.trim())
         val scheme = uri.scheme?.lowercase()
         if (scheme != "https" && scheme != "http") {
-            android.widget.Toast.makeText(ctx, "Refusing non-http link", android.widget.Toast.LENGTH_SHORT).show()
+            // this callback runs on a Go/JNI thread: UI work must hop to main
+            appContext?.startActivityOnMain {
+                android.widget.Toast.makeText(appContext, "Refusing non-http link", android.widget.Toast.LENGTH_SHORT).show()
+            }
             return
         }
         ctx.startActivityOnMain {

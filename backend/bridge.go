@@ -83,6 +83,8 @@ func isHighImpactSignKind(k nostr.Kind) bool {
 	case 0, // profile metadata (identity)
 		3,     // follow list (social graph)
 		5,     // NIP-09 event deletion (deletes the user's events)
+		4,     // NIP-04 legacy DM (deprecated but still relayed)
+		9321,  // NIP-61 nutzap transfer (moves ecash)
 		13,    // NIP-59 seal
 		1059,  // NIP-59 gift wrap (DM delivery)
 		7375,  // NIP-60 ecash token (wallet proofs)

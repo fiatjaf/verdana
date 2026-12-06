@@ -206,33 +206,40 @@ func previewAndDispatch(ctx context.Context, e linkEntry) error {
 		return err
 	}
 
-	actions := make([]ShortcutAction, len(e.actions))
-	for i, act := range e.actions {
-		actions[i] = resolveLinkAction(ctx, act)
+	isDev := devLookup(n.ID) != nil
+	installed := false
+	if !isDev {
+		// an installed napp runs from its LOCAL manifest: the network event
+		// is only how the link pointed here, and its metadata (or asset
+		// paths) must not override what the user actually has on disk
+		if local, ok := InstalledNapp(n.ID); ok {
+			n = local
+			installed = true
+		}
 	}
 
-	if devLookup(n.ID) != nil {
-		// a dev napp the user loaded themselves: same trust as running it
-		// from the Dev tab, no link prompt
-		return openAndDispatch(ctx, n, actions)
-	}
-
-	if _, installed := InstalledNapp(n.ID); !installed {
-		if !confirmLinkPreview(n, actions, false) {
+	// uninstalled: confirm the download AND the actions it will run
+	if !isDev && !installed {
+		if !confirmLinkPreview(n, e.actions, false) {
 			return errors.New("opening link napp was denied")
 		}
 		if err := downloadPreview(ctx, n); err != nil {
 			return err
 		}
-		return openAndDispatch(ctx, n, actions)
 	}
-
-	// installed, and the link carries attacker-chosen actions: those are
-	// dispatched into the napp as if the napp itself asked — confirm first
-	if len(actions) > 0 {
-		if !confirmLinkPreview(n, actions, true) {
+	// installed: confirm attacker-chosen actions before they are dispatched
+	if installed && len(e.actions) > 0 {
+		if !confirmLinkPreview(n, e.actions, true) {
 			return errors.New("dispatching link actions was denied")
 		}
+	}
+
+	// resolve view payloads only AFTER confirmation: resolution fetches
+	// events from relays, and must not run for a link the user hasn't
+	// approved
+	actions := make([]ShortcutAction, len(e.actions))
+	for i, act := range e.actions {
+		actions[i] = resolveLinkAction(ctx, act)
 	}
 	return openAndDispatch(ctx, n, actions)
 }

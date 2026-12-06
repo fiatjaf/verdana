@@ -261,7 +261,9 @@ func syncPairLatest(
 
 	// bring the bound up to until, but no further down than limit events
 	if hasBound && until > b[1] {
-		relays := filterAllowedRelayURLs(ctx, sys.FetchOutboxRelays(ctx, author, 2))
+		// assign (not :=): this must refill the outer relays, or the
+		// no-bound fallback below re-resolves and re-filters all over again
+		relays = filterAllowedRelayURLs(ctx, sys.FetchOutboxRelays(ctx, author, 2))
 		coveredDownTo, ok := fetchRange(ctx, relays, author, kind, b[1], until, limit, onEvent)
 		if !ok {
 			return fmt.Errorf("no relay answered for %d–%d", b[1], until)

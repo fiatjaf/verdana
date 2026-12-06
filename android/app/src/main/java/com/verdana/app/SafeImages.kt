@@ -135,8 +135,25 @@ internal fun fetchImageBitmap(url: String): ImageBitmap? {
             for (hop in 0 until 5) {
                 val u = target.url
                 val c: HttpURLConnection = if (u.protocol.equals("https", ignoreCase = true)) {
-                    (u.openConnection() as? HttpsURLConnection)?.apply {
+                    // Android's HttpsURLConnectionImpl pre-connects a plain
+                    // socket (its own DNS resolution) and only then wraps it
+                    // in TLS — an SSLSocketFactory alone cannot pin the
+                    // address. Dial the validated IP through the URL (no
+                    // second lookup), carry the original host in the Host
+                    // header, keep SNI and certificate verification on the
+                    // original host.
+                    val ipHost = target.pinnedIP.hostAddress?.let {
+                        if (it.contains(':')) "[$it]" else it
+                    } ?: return null
+                    val pinnedURL = URL("https", ipHost, u.port, u.file)
+                    (pinnedURL.openConnection() as? HttpsURLConnection)?.apply {
                         sslSocketFactory = PinnedSSLSocketFactory(target.pinnedIP, u.host, 8000)
+                        hostnameVerifier = javax.net.ssl.HostnameVerifier { _, session ->
+                            javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier()
+                                .verify(u.host, session)
+                        }
+                        val hostHeader = if (u.port > 0 && u.port != 443) "${u.host}:${u.port}" else u.host
+                        setRequestProperty("Host", hostHeader)
                     } ?: return null
                 } else {
                     // http:// pins the connection to the validated IP and

@@ -53,12 +53,24 @@ func TestOriginGuardScript(t *testing.T) {
 			t.Errorf("guard script missing %q", want)
 		}
 	}
-	// the off-origin report must be invoked before the reporter itself is
-	// stripped, or violations are never seen by the shell
+	// the off-origin report must be invoked BEFORE the reporter is stripped
+	// and before the engine transports are torn down — reporting after the
+	// teardown would throw and the violation would never reach the shell
 	reportCall := strings.Index(s, "window.__verdana_nav_violation()")
+	webviewDelete := strings.Index(s, "delete window.__webview__")
+	webkitDefine := strings.Index(s, "Object.defineProperty(window, 'webkit'")
 	reportDelete := strings.Index(s, "delete window.__verdana_nav_violation")
-	if reportCall == -1 || reportDelete == -1 || reportCall > reportDelete {
-		t.Errorf("guard must report the violation before deleting the reporter (call@%d, delete@%d)", reportCall, reportDelete)
+	if reportCall == -1 || webviewDelete == -1 || webkitDefine == -1 || reportDelete == -1 {
+		t.Fatalf("guard script missing pieces (call@%d webview@%d webkit@%d delete@%d)", reportCall, webviewDelete, webkitDefine, reportDelete)
+	}
+	if reportCall > webviewDelete {
+		t.Errorf("violation reported after __webview__ teardown (call@%d > delete@%d)", reportCall, webviewDelete)
+	}
+	if reportCall > webkitDefine {
+		t.Errorf("violation reported after webkit teardown (call@%d > define@%d)", reportCall, webkitDefine)
+	}
+	if reportCall > reportDelete {
+		t.Errorf("violation reported after reporter delete (call@%d > delete@%d)", reportCall, reportDelete)
 	}
 	if OriginGuardScript("") != "" {
 		t.Error("empty expected origin should give an empty script")

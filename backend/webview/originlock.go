@@ -20,13 +20,15 @@ import (
 //     napp's origin, and blocks main-frame navigation off it
 //     (NappWebView.shouldOverrideUrlLoading).
 //   - Desktop has no per-origin binding, so the guard runs FIRST at document
-//     start on every document: on any subframe or off-origin main frame it
-//     synchronously deletes the host-wide bindings (including window.__webview__)
-//     before any page script or storage seed runs. On an off-origin main frame
-//     it also notifies the shell via __verdana_nav_violation (note: go-webview
-//     runs bound Go callbacks asynchronously, so synchronous JS deletion is
-//     what closes the race window until the shell disables RPCs and closes
-//     the window).
+//     start on every document. On an off-origin main frame it reports the
+//     violation via __verdana_nav_violation FIRST — while the engine's
+//     native transport is still intact — and only then synchronously deletes
+//     the host-wide bindings and redefines the native transports as
+//     unreachable, before any page script of that document runs. go-webview
+//     runs bound Go callbacks asynchronously, so the synchronous JS teardown
+//     is what closes the race window until the shell disables RPCs and
+//     closes the window. Subframes get the teardown without a report (the
+//     napp's own top frame stays authoritative).
 
 // ExpectedOrigin reduces a shell-chosen url to lowercased scheme://host[:port]
 // with default ports (:80 for http, :443 for https) stripped, matching
@@ -80,21 +82,22 @@ func OriginGuardScript(expectedOrigin string) string {
 		"var ok = false;" +
 		"try { ok = (location.origin === expected); } catch (e) {}" +
 		"if (isTop && ok) return;" +
-		"try { delete window.__bridge_rpc; } catch (e) {}" +
-		"try { delete window.__verdana_prompt_answer; } catch (e) {}" +
-		"try { delete window.__verdana_rpc_token; } catch (e) {}" +
-		"try { delete window.__webview__; } catch (e) {}" +
-		// the engine's native message transports are host-wide and survive
-		// plain deletes: redefine them as unreachable in documents that must
-		// never reach the bridge (the napp's own top frame returns above)
-		"try { Object.defineProperty(window, 'webkit', { value: undefined, configurable: false }); } catch (e) {}" +
-		"try { Object.defineProperty(window, 'chrome', { value: undefined, configurable: false }); } catch (e) {}" +
-		"try { Object.defineProperty(window, 'external', { value: undefined, configurable: false }); } catch (e) {}" +
-		// report BEFORE stripping the reporter itself
+		// report the violation FIRST, while the engine's native transport is
+		// still intact: the bound stub dispatches through window.webkit /
+		// window.chrome, which the teardown below redefines as unreachable —
+		// reporting after that would throw inside the try/catch and the
+		// violation would never reach the shell
 		"if (isTop && !ok && typeof window.__verdana_nav_violation === 'function') {" +
 		"try { window.__verdana_nav_violation(); } catch (e) {}" +
 		"}" +
+		"try { delete window.__bridge_rpc; } catch (e) {}" +
+		"try { delete window.__verdana_prompt_answer; } catch (e) {}" +
+		"try { delete window.__verdana_rpc_token; } catch (e) {}" +
 		"try { delete window.__verdana_nav_violation; } catch (e) {}" +
+		"try { delete window.__webview__; } catch (e) {}" +
+		"try { Object.defineProperty(window, 'webkit', { value: undefined, configurable: false }); } catch (e) {}" +
+		"try { Object.defineProperty(window, 'chrome', { value: undefined, configurable: false }); } catch (e) {}" +
+		"try { Object.defineProperty(window, 'external', { value: undefined, configurable: false }); } catch (e) {}" +
 		"})()"
 }
 

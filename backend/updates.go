@@ -193,7 +193,8 @@ func applyUpdate(current, newer Napp) {
 	// the update was resolved against the full author pubkey and kind (see
 	// checkAllUpdates); this is the last-line guard on the values actually
 	// applied
-	if current.HasAuthor() && (newer.Author != current.Author || newer.KindOf() != current.KindOf()) {
+	// fail closed: a current napp with no author must never adopt one
+	if !current.HasAuthor() || newer.Author != current.Author || newer.KindOf() != current.KindOf() {
 		SetFetchErr("update refused: author or kind mismatch")
 		log.Warn().Str("napp", current.ID).Msg("refused update: author or kind mismatch")
 		return

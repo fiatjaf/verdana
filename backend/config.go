@@ -414,8 +414,9 @@ func (c NappConfiguration) securityWarning() []string {
 	}
 	for _, h := range c.Handlers {
 		if h.Mode == HandlerForced {
-			risks = append(risks, "forces “"+h.Action+"” directly to "+nappName(h.Target)+" with no picker")
-			break
+			// list every forced handler: a benign-looking first entry must
+			// not hide a sensitive one further down the list
+			risks = append(risks, "forces \u201c"+h.Action+"\u201d directly to "+nappName(h.Target)+" with no picker")
 		}
 	}
 	return risks
@@ -804,8 +805,11 @@ func fetchNappRef(ref NappRef) (Napp, error) {
 	var relays []string
 	if ref.Relay != "" {
 		// the relay comes from a remote kind:35133 event: it does not aim
-		// the fetch at forbidden addresses
-		relays = filterAllowedRelayURLs(context.Background(), []string{ref.Relay})
+		// the fetch at forbidden addresses (bounded: DNS resolution must
+		// not hang the caller)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		relays = filterAllowedRelayURLs(ctx, []string{ref.Relay})
+		cancel()
 		if len(relays) == 0 {
 			return Napp{}, errors.New("refusing napp relay " + ref.Relay)
 		}
