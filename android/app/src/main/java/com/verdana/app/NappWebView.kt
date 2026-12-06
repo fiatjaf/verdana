@@ -147,7 +147,7 @@ class NappWebView(
             val isV4ish = Regex("^([0-9]+|0x[0-9a-f]+)(\\.([0-9]+|0x[0-9a-f]+))*$").matches(host)
             if (!isV6 && !isV4ish) return false
             val addr = runCatching { java.net.InetAddress.getByName(host) }.getOrNull()
-                ?: return false
+                ?: return true // fail closed: an unparseable IP-like literal might be anything
             return isForbiddenAddress(addr)
         }
 
