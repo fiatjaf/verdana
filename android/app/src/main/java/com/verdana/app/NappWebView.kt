@@ -132,14 +132,23 @@ class NappWebView(
         // everywhere except these — this keeps even the allowlisted hosts
         // out of a napp's reach.
         fun isForbiddenRequestHost(url: android.net.Uri): Boolean {
-            val host = url.host?.trimEnd('.')?.lowercase() ?: return false
-            return host == "localhost" ||
-                host.endsWith(".localhost") ||
-                host.startsWith("127.") ||
-                host == "0.0.0.0" ||
-                host.startsWith("0.") ||
-                host == "[::1]" || host == "::1" ||
-                host.startsWith("169.254.")
+            // strip brackets/zone/trailing dot, lowercase
+            var host = (url.host ?: return false).trimEnd('.').trim('[', ']').lowercase()
+            val pct = host.indexOf('%')
+            if (pct >= 0) host = host.substring(0, pct)
+            if (host.isEmpty()) return false
+            if (host == "localhost" || host.endsWith(".localhost")) return true
+            // the emulator's dev host is blocked too (release NSC already
+            // denies cleartext to it; this covers https as well)
+            if (host.startsWith("10.0.2.")) return true
+            // only parse hosts that LOOK like IP literals — real hostnames
+            // must not trigger a DNS lookup inside this guard
+            val isV6 = host.contains(':')
+            val isV4ish = Regex("^([0-9]+|0x[0-9a-f]+)(\\.([0-9]+|0x[0-9a-f]+))*$").matches(host)
+            if (!isV6 && !isV4ish) return false
+            val addr = runCatching { java.net.InetAddress.getByName(host) }.getOrNull()
+                ?: return false
+            return isForbiddenAddress(addr)
         }
 
         fun forbiddenResponse(): android.webkit.WebResourceResponse =

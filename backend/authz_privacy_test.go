@@ -238,9 +238,14 @@ func TestNappLinkImageRespectsDenyRule(t *testing.T) {
 // too many filters, an oversized per-filter limit, and oversized totals are
 // capped/rejected.
 func TestNostrdbQueryBounds(t *testing.T) {
-	if sys == nil {
-		t.Skip("no nostr system in this test environment")
+	// a real system (bbolt eventstore + sdk pool) in a temp dir: no network
+	// is dialed for store queries, so the bounds run for real
+	dir := t.TempDir()
+	closeSys, err := initSystem(dir)
+	if err != nil {
+		t.Fatalf("initSystem: %v", err)
 	}
+	t.Cleanup(func() { closeSys(); sys = nil })
 	rpc := bridgeRPC(&Instance{instance: "inst-bounds", napp: Napp{ID: "pub~bounds"}})
 
 	tooMany := make([]string, maxQueryFilters+1)
@@ -253,12 +258,23 @@ func TestNostrdbQueryBounds(t *testing.T) {
 	}
 
 	oversized := `[{"limit": 999999999}]`
-	out, err := rpc("nostrdb.query", oversized)
+	out, err := rpc("nostrdb.query", `{"filters": `+oversized+`}`)
 	if err != nil {
 		t.Fatalf("oversized limit should be capped, not rejected: %v", err)
 	}
 	if raw, merr := json.Marshal(out); merr == nil && len(raw) > maxQueryPerFilter*400 {
 		t.Errorf("oversized limit returned %d bytes of events", len(raw))
+	}
+
+	// the no-filter default (500) and the per-filter cap (2000) are
+	// exercised against the real store: an empty store returns an empty
+	// slice, not an error
+	out2, err2 := rpc("nostrdb.query", `{"kinds":[30001],"limit":0}`)
+	if err2 != nil {
+		t.Fatalf("default-limit query failed: %v", err2)
+	}
+	if evts, ok := out2.([]nostr.Event); ok && len(evts) > maxQueryPerFilter {
+		t.Errorf("query returned %d events, cap is %d", len(evts), maxQueryPerFilter)
 	}
 }
 
@@ -386,5 +402,22 @@ func TestSaveFileForNappRejectsOversized(t *testing.T) {
 	huge := strings.Repeat("A", 96<<20) // > 64 MiB decoded
 	if _, err := saveFileForNapp("x.bin", huge); err == nil {
 		t.Fatal("an over-cap saveFile should be rejected")
+	}
+}
+
+// TestRuleKeyIDRoundTrip (F-24d follow-up): ruleID/ruleKeyFromID must be a
+// bijection even when parts contain % or \x1f, and ForgetPermission must
+// find a rule whose parts needed escaping.
+func TestRuleKeyIDRoundTrip(t *testing.T) {
+	for _, k := range []RuleKey{
+		{Napp: "a%b", Permission: PermSign},
+		{Napp: "a\x1fb", Permission: PermOpenLink, Subject: "x%1Fy"},
+		{Napp: "plain", Permission: PermSign, Subject: "s"},
+	} {
+		id := k.ruleID()
+		back := ruleKeyFromID(id)
+		if back != k {
+			t.Errorf("round-trip failed: %+v -> %q -> %+v", k, id, back)
+		}
 	}
 }

@@ -113,7 +113,14 @@ func ruleKeyFromID(id string) RuleKey {
 	for len(parts) < 3 {
 		parts = append(parts, "")
 	}
-	return RuleKey{Napp: parts[0], Permission: Permission(parts[1]), Subject: parts[2]}
+	// unescape what ruleID escaped, so ids containing % or \x1f round-trip
+	// (rules saved by older builds used the lossy strip scheme; those keys
+	// simply do not match anymore and re-prompt)
+	return RuleKey{
+		Napp:       unescapeKeyPart(parts[0]),
+		Permission: Permission(unescapeKeyPart(parts[1])),
+		Subject:    unescapeKeyPart(parts[2]),
+	}
 }
 
 // Rule is what an answer says: the verdict, plus the napp a dispatch should
