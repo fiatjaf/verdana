@@ -300,7 +300,6 @@ func gioMain() {
 	var (
 		loginEd             widget.Editor
 		loginBtn            widget.Clickable
-		googleBtn           widget.Clickable
 		scratchBtn          widget.Clickable
 		bootstrapBtn        widget.Clickable
 		relaysEd            widget.Editor
@@ -471,10 +470,7 @@ func gioMain() {
 								go backend.Login(input)
 							}
 						}
-						if googleBtn.Clicked(gtx) {
-							go backend.LoginWithGoogle()
-						}
-						return layoutLogin(gtx, th, &loginEd, &loginBtn, &googleBtn, st.LoginErr, st.LoginStatus)
+						return layoutLogin(gtx, th, &loginEd, &loginBtn, st.LoginErr, st.LoginStatus)
 					case backend.PhaseWelcome:
 						if scratchBtn.Clicked(gtx) {
 							backend.Welcome(false)

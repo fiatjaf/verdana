@@ -415,10 +415,6 @@ func setLoginErr(msg string) {
 	notifyState()
 }
 
-// LoginFailed puts a login error on the login screen, for a platform whose
-// part of a login failed.
-func LoginFailed(msg string) { setLoginErr(msg) }
-
 // setLoginStatus shows how a long login is going (and that the last error
 // is no longer the news).
 func setLoginStatus(msg string) {

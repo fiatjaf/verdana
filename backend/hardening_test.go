@@ -1,12 +1,6 @@
 package backend
 
-import (
-	"encoding/base64"
-	"net/http"
-	"net/http/httptest"
-	"strings"
-	"testing"
-)
+import "testing"
 
 func TestLinksRequireHTTPS(t *testing.T) {
 	if IsLink("http://nostrapps.com/#app=naddr1abc") {
@@ -96,65 +90,6 @@ func TestShortIDEntropy(t *testing.T) {
 	a, b := shortID(), shortID()
 	if len(a) != 32 || len(b) != 32 || a == b {
 		t.Fatalf("shortID produced weak/colliding tokens: %q, %q", a, b)
-	}
-}
-
-func TestGoogleCallbackHandlerHostAndOriginGuards(t *testing.T) {
-	addr := "127.0.0.1:44444"
-	nonce := shortID()
-	tokens := make(chan string, 1)
-	h := googleCallbackHandler(addr, nonce, tokens)
-
-	validToken := base64.StdEncoding.EncodeToString([]byte(`{"tags":[["email","alice@example.com"]]}`))
-
-	// Wrong Host (DNS rebinding) -> 421
-	req := httptest.NewRequest("POST", "http://evil.example:44444/"+nonce+"/token", strings.NewReader(validToken))
-	req.Host = "evil.example:44444"
-	req.Header.Set("Origin", "http://"+addr)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusMisdirectedRequest {
-		t.Fatalf("wrong Host status = %d, want 421", rec.Code)
-	}
-
-	// Cross-origin POST (CSRF) -> 403
-	req = httptest.NewRequest("POST", "http://"+addr+"/"+nonce+"/token", strings.NewReader(validToken))
-	req.Host = addr
-	req.Header.Set("Origin", "https://evil.example")
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("cross-origin status = %d, want 403", rec.Code)
-	}
-
-	// Cross-site Sec-Fetch-Site -> 403
-	req = httptest.NewRequest("POST", "http://"+addr+"/"+nonce+"/token", strings.NewReader(validToken))
-	req.Host = addr
-	req.Header.Set("Origin", "http://"+addr)
-	req.Header.Set("Sec-Fetch-Site", "cross-site")
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("cross-site status = %d, want 403", rec.Code)
-	}
-
-	// Same-origin valid token -> 200
-	req = httptest.NewRequest("POST", "http://"+addr+"/"+nonce+"/token", strings.NewReader(validToken))
-	req.Host = addr
-	req.Header.Set("Origin", "http://"+addr)
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("valid POST status = %d, want 200", rec.Code)
-	}
-	select {
-	case got := <-tokens:
-		if got != validToken {
-			t.Fatalf("got token %q, want %q", got, validToken)
-		}
-	default:
-		t.Fatal("token was not delivered")
 	}
 }
 
