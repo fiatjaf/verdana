@@ -126,29 +126,13 @@ class NappWebView(
             },
         )
 
-        // isForbiddenRequestHost names the hosts a web napp must not reach
-        // from its webview: the phone's own services and the emulator host.
-        // The release network security config already denies cleartext
-        // everywhere except these — this keeps even the allowlisted hosts
-        // out of a napp's reach.
+        // isForbiddenRequestHost delegates to the companion object's pure
+        // host-string check: the webview must not reach localhost, the
+        // emulator dev host, or any IP literal that resolves to a forbidden
+        // address. The logic lives in the companion object so a JVM unit
+        // test can exercise it without Robolectric.
         fun isForbiddenRequestHost(url: android.net.Uri): Boolean {
-            // strip brackets/zone/trailing dot, lowercase
-            var host = (url.host ?: return false).trimEnd('.').trim('[', ']').lowercase()
-            val pct = host.indexOf('%')
-            if (pct >= 0) host = host.substring(0, pct)
-            if (host.isEmpty()) return false
-            if (host == "localhost" || host.endsWith(".localhost")) return true
-            // the emulator's dev host is blocked too (release NSC already
-            // denies cleartext to it; this covers https as well)
-            if (host.startsWith("10.0.2.")) return true
-            // only parse hosts that LOOK like IP literals — real hostnames
-            // must not trigger a DNS lookup inside this guard
-            val isV6 = host.contains(':')
-            val isV4ish = Regex("^([0-9]+|0x[0-9a-f]+)(\\.([0-9]+|0x[0-9a-f]+))*$").matches(host)
-            if (!isV6 && !isV4ish) return false
-            val addr = runCatching { java.net.InetAddress.getByName(host) }.getOrNull()
-                ?: return true // fail closed: an unparseable IP-like literal might be anything
-            return isForbiddenAddress(addr)
+            return isForbiddenHost(url.host ?: return false)
         }
 
         fun forbiddenResponse(): android.webkit.WebResourceResponse =
@@ -368,5 +352,30 @@ class NappWebView(
     if (e.touches.length === 1) host.postMessage(blocked(e.target) ? "0" : "1")
   }, { capture: true, passive: true })
 })()"""
+
+        // isForbiddenHost is the pure host-string check that the webview's
+        // interceptor calls for every request. Separated from the init-block
+        // closure so a JVM unit test can exercise it without Robolectric.
+        internal fun isForbiddenHost(rawHost: String): Boolean {
+            var host = rawHost.trim().trimEnd('.').trim('[', ']').lowercase()
+            val pct = host.indexOf('%')
+            if (pct >= 0) host = host.substring(0, pct)
+            if (host.isEmpty()) return false
+            if (host == "localhost" || host.endsWith(".localhost")) return true
+            if (host.startsWith("10.0.2.")) return true
+            // all-numeric dotted hosts (0177.0.0.1, 2130706433, 0x7f000001
+            // etc.) are IP encodings that different resolution layers can
+            // interpret differently — always block them; real hostnames
+            // never match this pattern
+            val isV6 = host.contains(':')
+            val isNumericDotted = Regex("^([0-9]+|0x[0-9a-f]+)(\\.([0-9]+|0x[0-9a-f]+))*$").matches(host)
+            if (isNumericDotted || isV6) {
+                val addr = runCatching { java.net.InetAddress.getByName(host) }.getOrNull()
+                    ?: return true // fail closed
+                return isForbiddenAddress(addr)
+            }
+            // real hostname (contains letters): not an IP literal
+            return false
+        }
     }
 }
