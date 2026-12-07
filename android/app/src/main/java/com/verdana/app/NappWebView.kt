@@ -356,6 +356,16 @@ class NappWebView(
         // isForbiddenHost is the pure host-string check that the webview's
         // interceptor calls for every request. Separated from the init-block
         // closure so a JVM unit test can exercise it without Robolectric.
+        //
+        // The renderer (Chromium, WHATWG URL spec) and the JVM disagree on
+        // non-canonical IPv4 literals: Java reads "0177.0.0.1" as decimal
+        // 177.0.0.1 (public) while Chromium reads it as octal 127.0.0.1
+        // (loopback). Same for hex labels (0x7f.0.0.1), bare integers
+        // (2130706433) and shorthand (127.1). Since the decision cannot be
+        // delegated to either parser, ANY IPv4-like host that is not a
+        // canonical four-octet decimal quad (0–255, no leading zeros) is
+        // blocked outright; only canonical quads are resolved and checked
+        // against the forbidden-address rules.
         internal fun isForbiddenHost(rawHost: String): Boolean {
             var host = rawHost.trim().trimEnd('.').trim('[', ']').lowercase()
             val pct = host.indexOf('%')
@@ -363,13 +373,25 @@ class NappWebView(
             if (host.isEmpty()) return false
             if (host == "localhost" || host.endsWith(".localhost")) return true
             if (host.startsWith("10.0.2.")) return true
-            // all-numeric dotted hosts (0177.0.0.1, 2130706433, 0x7f000001
-            // etc.) are IP encodings that different resolution layers can
-            // interpret differently — always block them; real hostnames
-            // never match this pattern
-            val isV6 = host.contains(':')
-            val isNumericDotted = Regex("^([0-9]+|0x[0-9a-f]+)(\\.([0-9]+|0x[0-9a-f]+))*$").matches(host)
-            if (isNumericDotted || isV6) {
+            if (host.contains(':')) {
+                // IPv6 literal (brackets already stripped): resolve and
+                // apply the shared forbidden-address rules; unparseable
+                // fails closed
+                val addr = runCatching { java.net.InetAddress.getByName(host) }.getOrNull()
+                    ?: return true // fail closed
+                return isForbiddenAddress(addr)
+            }
+            // IPv4-like: all-numeric/hex labels or a bare integer. Only a
+            // canonical quad may be interpreted — everything else is a
+            // parser-differential trap and is blocked regardless of how
+            // the JVM would read it.
+            if (Regex("^([0-9]+|0x[0-9a-f]+)(\\.([0-9]+|0x[0-9a-f]+))*$").matches(host)) {
+                val parts = host.split('.')
+                val canonical = parts.size == 4 && parts.all { p ->
+                    p.length <= 3 && (p.length == 1 || p[0] != '0') &&
+                        (p.toIntOrNull() ?: -1) in 0..255
+                }
+                if (!canonical) return true // fail closed
                 val addr = runCatching { java.net.InetAddress.getByName(host) }.getOrNull()
                     ?: return true // fail closed
                 return isForbiddenAddress(addr)
