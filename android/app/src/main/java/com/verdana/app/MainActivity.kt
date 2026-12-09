@@ -116,9 +116,6 @@ class MainActivity : ComponentActivity() {
     // ─── launcher actions (called from composables) ──────────────────
 
     fun login(input: String) = Mobile.login(input)
-    fun loginWithGoogle() {
-        lifecycleScope.launch { GoogleLogin.login(this@MainActivity) }
-    }
     fun logout() = Mobile.logout()
     fun welcome(bootstrap: Boolean) = Mobile.welcome(bootstrap)
     fun fetchNapps() = Mobile.fetch()

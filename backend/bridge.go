@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -74,6 +75,85 @@ func listCall(params string, fn func(context.Context, nostr.PubKey) any, empty a
 	return fn(ctx, pk), nil
 }
 
+// isHighImpactSignKind reports event kinds that alter identity, social graph,
+// relay/Blossom routing, authentication tokens, or executable napp/config
+// manifests. A blanket "always allow" PermSign rule never auto-approves these.
+func isHighImpactSignKind(k nostr.Kind) bool {
+	switch k {
+	case 0, // profile metadata (identity)
+		3,     // follow list (social graph)
+		5,     // NIP-09 event deletion (deletes the user's events)
+		4,     // NIP-04 legacy DM (deprecated but still relayed)
+		9321,  // NIP-61 nutzap transfer (moves ecash)
+		13,    // NIP-59 seal
+		1059,  // NIP-59 gift wrap (DM delivery)
+		7375,  // NIP-60 ecash token (wallet proofs)
+		7376,  // NIP-60 spending history
+		10000, // mute list
+		10002, // relay list
+		10006, // blocked relays
+		10007, // search relays
+		10019, // NIP-61 nutzap info
+		10050, // NIP-17 DM inbox relays
+		10063, // Blossom server list
+		13194, // NIP-47 NWC info
+		17375, // NIP-60 wallet config
+		22242, // NIP-42 relay auth
+		23194, // NIP-47 NWC request (pay_invoice!)
+		24133, // NIP-46 remote signer
+		24242, // Blossom auth (blob upload/delete)
+		27235, // NIP-98 HTTP auth
+		35130, // web napp manifest
+		35131, // wasm napp manifest
+		35133: // napp configuration
+		return true
+	}
+	return false
+}
+
+// askSignApproval asks the user before signing evt. High-impact kinds always
+// prompt one-shot (Remember=false) even if the napp has a blanket PermSign
+// allow rule, while still honoring an explicit deny rule.
+func askSignApproval(ci *Instance, evt nostr.Event) bool {
+	title := "sign " + aKind(evt.Kind, "event")
+	if !isHighImpactSignKind(evt.Kind) {
+		return askApprovalFor(ci, PermSign, title, func() PromptBody {
+			return describeEvent(evt).body(".", nil)
+		}).OK
+	}
+	name := "A napp"
+	nappID := ""
+	if ci != nil {
+		nappID = ci.napp.ID
+		if ci.napp.Label() != "" {
+			name = ci.napp.Label()
+		}
+	}
+	if rule, ok := lookupRule(RuleKey{Napp: nappID, Permission: PermSign}); ok && !rule.Decision.granted() {
+		return false
+	}
+	p := newPrompt(name, name+" wants to "+title, describeEvent(evt).body(".", nil), nil)
+	p.Remember = false
+	if ci != nil {
+		p.Instance = ci.instance
+	}
+	log.Info().Str("napp", name).Int("kind", int(evt.Kind)).Msg("asking one-shot approval for high-impact sign")
+	enqueuePrompt(p)
+	return p.wait().OK
+}
+
+// maxPublishPTags caps the unique p/P pubkeys whose inbox relays publishTargets
+// resolves before a publish prompt renders.
+const maxPublishPTags = 25
+
+// bounds for nostrdb.query: a napp cannot dump the whole local store into
+// one call's heap, filters, or pagination
+const (
+	maxQueryFilters     = 32
+	maxQueryPerFilter   = 2000
+	maxQueryTotalEvents = 5000
+)
+
 func bridgeRPC(ci *Instance) func(string, string) (any, error) {
 	return func(method string, params string) (any, error) {
 		log.Debug().Str("method", method).Str("instance", ci.instance).Msg("bridge rpc call")
@@ -82,42 +162,49 @@ func bridgeRPC(ci *Instance) func(string, string) (any, error) {
 		// ─── window.nostr ────────────────────────────────────────
 		case "getPublicKey":
 			// answers from the cached account key and never prompts
-			if userKeyer == nil {
+			k, pkCached := currentKeyer()
+			if k == nil {
 				return "", errors.New("not logged in")
 			}
-			if userPubkey != (nostr.PubKey{}) {
-				return userPubkey.Hex(), nil
+			if pkCached != (nostr.PubKey{}) {
+				return pkCached.Hex(), nil
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			pk, err := userKeyer.GetPublicKey(ctx)
+			pk, err := k.GetPublicKey(ctx)
 			if err != nil {
 				return "", err
 			}
 			return pk.Hex(), nil
 
 		case "signEvent":
-			if userKeyer == nil {
+			k, pk := currentKeyer()
+			if k == nil {
 				return nil, errors.New("not logged in")
 			}
 			var evt nostr.Event
 			if err := json.Unmarshal([]byte(params), &evt); err != nil {
 				return nil, err
 			}
-			if !askApprovalFor(ci, PermSign, "sign "+aKind(evt.Kind, "event"), func() PromptBody {
-				return describeEvent(evt).body(".", nil)
-			}).OK {
+			// a napp never chooses the signing pubkey, and an unsigned
+			// template gets the current time (the WASM.md contract)
+			evt.PubKey = pk
+			if evt.CreatedAt == 0 {
+				evt.CreatedAt = nostr.Now()
+			}
+			if !askSignApproval(ci, evt) {
 				return nil, errors.New("denied by the user")
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
-			if err := userKeyer.SignEvent(ctx, &evt); err != nil {
+			if err := k.SignEvent(ctx, &evt); err != nil {
 				return nil, keyerErr(err)
 			}
 			return evt, nil
 
 		case "nip04.encrypt", "nip04.decrypt", "nip44.encrypt", "nip44.decrypt":
-			if userKeyer == nil {
+			k, _ := currentKeyer()
+			if k == nil {
 				return "", errors.New("not logged in")
 			}
 			var p struct {
@@ -151,16 +238,16 @@ func bridgeRPC(ci *Instance) func(string, string) (any, error) {
 			defer cancel()
 			switch method {
 			case "nip04.encrypt":
-				res, err := userKeyer.Nip04Encrypt(ctx, p.Plaintext, pk)
+				res, err := k.Nip04Encrypt(ctx, p.Plaintext, pk)
 				return res, keyerErr(err)
 			case "nip04.decrypt":
-				res, err := userKeyer.Nip04Decrypt(ctx, p.Ciphertext, pk)
+				res, err := k.Nip04Decrypt(ctx, p.Ciphertext, pk)
 				return res, keyerErr(err)
 			case "nip44.encrypt":
-				res, err := userKeyer.Encrypt(ctx, p.Plaintext, pk)
+				res, err := k.Encrypt(ctx, p.Plaintext, pk)
 				return res, keyerErr(err)
 			default:
-				res, err := userKeyer.Decrypt(ctx, p.Ciphertext, pk)
+				res, err := k.Decrypt(ctx, p.Ciphertext, pk)
 				return res, keyerErr(err)
 			}
 
@@ -190,12 +277,25 @@ func bridgeRPC(ci *Instance) func(string, string) (any, error) {
 			if err != nil {
 				return nil, err
 			}
+			if len(filters) > maxQueryFilters {
+				return nil, fmt.Errorf("too many filters (max %d)", maxQueryFilters)
+			}
 			out := []nostr.Event{}
 
 			for _, f := range filters {
 				maxLimit := f.Limit
 				if maxLimit <= 0 {
 					maxLimit = 500
+				}
+				if maxLimit > maxQueryPerFilter {
+					maxLimit = maxQueryPerFilter
+				}
+				room := maxQueryTotalEvents - len(out)
+				if room <= 0 {
+					break
+				}
+				if maxLimit > room {
+					maxLimit = room
 				}
 				for evt := range sys.Store.QueryEvents(f, maxLimit) {
 					out = append(out, evt)
@@ -248,6 +348,17 @@ func bridgeRPC(ci *Instance) func(string, string) (any, error) {
 			}
 			if err := json.Unmarshal([]byte(params), &p); err != nil {
 				return nil, err
+			}
+			// the store is shared with the launcher and every napp: deleting
+			// from it is the one destructive write, so it asks like the
+			// other sensitive calls do
+			if len(p.IDs) == 0 {
+				return []string{}, nil
+			}
+			if !askApproval(ci, PermDeleteEvents,
+				"delete "+strconv.Itoa(len(p.IDs))+" event(s) from your local database",
+				PromptBody{Detail: "Removed events stay gone from this device (relays keep their own copies)."}) {
+				return nil, errors.New("denied by the user")
 			}
 			removed := []string{}
 			for _, raw := range p.IDs {
@@ -399,13 +510,18 @@ func bridgeRPC(ci *Instance) func(string, string) (any, error) {
 				}
 				url = p.URL
 			}
+			// an explicit deny rule wins before anything else — including
+			// the image-preview branch, which fetches the url from the
+			// launcher process (a napp the user denied must not be able to
+			// beacon through it)
+			if rule, ok := lookupRule(RuleKey{Napp: ci.napp.ID, Permission: PermOpenLink}); ok && !rule.Decision.granted() {
+				return nil, errors.New("denied by the user")
+			}
 			if isImageURL(url) {
 				// opening every link without asking takes images too, past
 				// the napp's own window
 				if OpenLinks() == LinksAll {
-					if rule, ok := lookupRule(RuleKey{Napp: ci.napp.ID, Permission: PermOpenLink}); ok && rule.Decision.granted() {
-						return nil, openExternalLink(url)
-					}
+					return nil, openExternalLink(url)
 				}
 				return nil, showImage(ci, url)
 			}
@@ -430,7 +546,10 @@ func bridgeRPC(ci *Instance) func(string, string) (any, error) {
 			if len(filters) == 0 {
 				return nil, errors.New("subscribe: invalid filter")
 			}
-			ctx := ci.trackSub(p.CallbackID)
+			ctx, err := ci.trackSub(p.CallbackID)
+			if err != nil {
+				return nil, err
+			}
 			startStoreSub(ctx, ci, p.CallbackID, filters)
 			return nil, nil
 
@@ -451,7 +570,10 @@ func bridgeRPC(ci *Instance) func(string, string) (any, error) {
 			if err := json.Unmarshal([]byte(params), &p); err != nil {
 				return nil, err
 			}
-			ctx := ci.trackSub(p.CallbackID)
+			ctx, terr := ci.trackSub(p.CallbackID)
+			if terr != nil {
+				return nil, terr
+			}
 			if err := startOutboxSubscription(ctx, ci, p); err != nil {
 				ci.untrackSub(p.CallbackID)
 				return nil, err
@@ -463,7 +585,10 @@ func bridgeRPC(ci *Instance) func(string, string) (any, error) {
 			if err := json.Unmarshal([]byte(params), &p); err != nil {
 				return nil, err
 			}
-			ctx := ci.trackSub(p.CallbackID)
+			ctx, terr := ci.trackSub(p.CallbackID)
+			if terr != nil {
+				return nil, terr
+			}
 			if err := startSubscription(ctx, ci, p); err != nil {
 				ci.untrackSub(p.CallbackID)
 				return nil, err
@@ -733,9 +858,13 @@ func bridgeRPC(ci *Instance) func(string, string) (any, error) {
 			if err := json.Unmarshal([]byte(params), &p); err != nil {
 				return nil, err
 			}
+			estBytes := base64.StdEncoding.DecodedLen(len(p.Data))
+			if estBytes > maxSaveFileBytes {
+				return nil, fmt.Errorf("file exceeds the %dMB save limit", maxSaveFileBytes>>20)
+			}
 			name := SanitizeFilename(p.Name)
 			if !askApproval(ci, PermSaveFile, "save a file to your disk",
-				PromptBody{Detail: "“" + name + "” goes to " + host.SaveFileTarget() + "."}) {
+				PromptBody{Detail: fmt.Sprintf("“%s” (~%d KB) goes to %s.", name, (estBytes+1023)/1024, host.SaveFileTarget())}) {
 				return nil, errors.New("denied by the user")
 			}
 			return saveFileForNapp(p.Name, p.Data)
@@ -877,6 +1006,10 @@ func publishTargets(ctx context.Context, evt nostr.Event, requested []string) []
 	}
 
 	if !nip51ListKind(evt.Kind) {
+		// unique-pubkey cap: a hostile event can pack thousands of p tags,
+		// and each one triggers outbound relay-list lookups before the
+		// publish prompt even renders
+		seen := make(map[nostr.PubKey]struct{}, maxPublishPTags)
 		for _, key := range []string{"p", "P"} {
 			for tag := range evt.Tags.FindAll(key) {
 				if len(tag) < 2 {
@@ -886,6 +1019,14 @@ func publishTargets(ctx context.Context, evt nostr.Event, requested []string) []
 				if err != nil {
 					continue
 				}
+				if _, dup := seen[pk]; dup {
+					continue
+				}
+				if len(seen) >= maxPublishPTags {
+					log.Warn().Int("cap", maxPublishPTags).Msg("p-tag fanout capped in publishTargets")
+					return targets
+				}
+				seen[pk] = struct{}{}
 				for _, url := range sys.FetchInboxRelays(ctx, pk, 3) {
 					targets = append(targets, url)
 				}
@@ -974,7 +1115,14 @@ func publishEvent(ci *Instance, evt nostr.Event, requested []string) (any, error
 func stripSchemes(urls []string) []string {
 	out := make([]string, 0, len(urls))
 	for _, u := range urls {
-		out = append(out, strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(u, "wss://"), "ws://"), "/"))
+		trimmed := strings.TrimSuffix(u, "/")
+		// a ws:// target ships the event (and any NIP-42 auth signature)
+		// in cleartext: the prompt must say so instead of hiding the scheme
+		if strings.HasPrefix(trimmed, "ws://") {
+			out = append(out, trimmed+" (unencrypted)")
+			continue
+		}
+		out = append(out, strings.TrimPrefix(trimmed, "wss://"))
 	}
 	return out
 }

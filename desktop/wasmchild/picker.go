@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"image"
 	"image/color"
 	_ "image/gif"
@@ -141,7 +140,11 @@ func (p *pickerView) build(pv *wasmhost.Prompt) {
 			c.tone = "dev"
 		}
 		if len(opt.Icon) > 0 {
-			if img, _, err := image.Decode(bytes.NewReader(opt.Icon)); err == nil {
+			// icons come from napp-authored blobs: the SafeDecodeImage gate
+			// (header bounds before decode) keeps a bomb PNG from OOM-ing
+			// the picker — a raw image.Decode here would allocate for the
+			// declared header before anyone looked at the bounds (F-17)
+			if img, err := wasmhost.SafeDecodeImage(opt.Icon); err == nil {
 				c.icon, c.iconOK = paint.NewImageOp(img), true
 			}
 		}

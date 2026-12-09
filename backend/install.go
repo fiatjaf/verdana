@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"verdana/backend/wasmhost"
 )
 
 // refreshInstalled republishes the installed list into the launcher state.
@@ -80,6 +82,16 @@ func Uninstall(id string) {
 	setBusy(id, true)
 	defer setBusy(id, false)
 
+	// windows first: an uninstalled napp must not keep live RPC access and
+	// re-persist the storage/rules/records this call is about to delete.
+	// WindowClosed is called synchronously after the close request — a real
+	// shell fires it again on exit and that second call is a no-op, but a
+	// shell-less window (or a hung shell) must not keep RPC access alive.
+	for _, ci := range runningForNapp(id) {
+		ci.Close()
+		WindowClosed(ci.instance)
+	}
+
 	os.RemoveAll(nappBaseDir(id))
 
 	stateMu.Lock()
@@ -91,8 +103,12 @@ func Uninstall(id string) {
 	stateMu.Unlock()
 
 	// a napp that isn't installed can't be anyone's habitual handler, and
-	// whatever the next one installed under that id shouldn't inherit it
+	// whatever the next one installed under that id shouldn't inherit its
+	// permissions, localStorage, or window history
 	forgetActionUsage(id)
+	ForgetPermission(id, "")
+	deleteStorage(id)
+	forgetWindowsForNapp(id)
 
 	refreshInstalled()
 	log.Info().Str("napp", id).Msg("uninstall complete")
@@ -242,6 +258,10 @@ func fetchNappAsset(ctx context.Context, servers []string, base string, p NappPa
 	return nil
 }
 
+// maxBlobBytes caps any single downloaded napp asset blob so a hostile
+// Blossom server cannot OOM the launcher across parallel downloads.
+const maxBlobBytes = 64 << 20
+
 // blobAttemptTimeout bounds a single server attempt. Without it a server that
 // accepts the connection and then stalls holds the download until the whole
 // context is gone, taking the other servers down with it: one bad server
@@ -250,27 +270,46 @@ var blobAttemptTimeout = 20 * time.Second
 
 // downloadBlob fetches a blob from the first server that has it and verifies
 // it against its hash before returning it. Every server gets its own deadline,
-// so an unreachable or stalling one is skipped rather than waited out.
+// so an unreachable or stalling one is skipped rather than waited out. The
+// blob servers come from napp-authored events, so every dial goes through the
+// same guarded client the wasm fetch uses — dial-time checks keep loopback,
+// link-local and metadata addresses out of reach however the server spelled
+// them, including across redirects.
 func downloadBlob(ctx context.Context, servers []string, sha string) ([]byte, error) {
 	log.Debug().Str("sha256", sha).Int("servers", len(servers)).Msg("downloading blob")
 	var lastErr error = errors.New("no servers")
 	for _, srv := range servers {
 		attemptCtx, cancel := context.WithTimeout(ctx, blobAttemptTimeout)
 
-		req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, srv+"/"+sha, nil)
+		target := srv + "/" + sha
+		if _, err := wasmhost.ValidateWebURL(target); err != nil {
+			cancel()
+			lastErr = err
+			log.Debug().Str("server", srv).Err(err).Msg("blob server url refused")
+			continue
+		}
+		req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, target, nil)
 		if err != nil {
 			cancel()
 			lastErr = err
 			continue
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := wasmhost.GuardedHTTPClient().Do(req)
 		if err != nil {
 			cancel()
 			log.Debug().Str("server", srv).Err(err).Msg("blob download failed")
 			lastErr = err
 			continue
 		}
-		data, err := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			cancel()
+			lastErr = errors.New(srv + ": status " + resp.Status)
+			log.Debug().Str("server", srv).Str("last_error", lastErr.Error()).
+				Msg("blob server does not have it, trying the next")
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, maxBlobBytes+1))
 		resp.Body.Close()
 		cancel()
 		if err != nil {
@@ -278,10 +317,10 @@ func downloadBlob(ctx context.Context, servers []string, sha string) ([]byte, er
 			lastErr = err
 			continue
 		}
-		if resp.StatusCode != http.StatusOK {
-			lastErr = errors.New(srv + ": status " + resp.Status)
+		if len(data) > maxBlobBytes {
+			lastErr = fmt.Errorf("%s: blob exceeds %dMB cap", srv, maxBlobBytes>>20)
 			log.Debug().Str("server", srv).Str("last_error", lastErr.Error()).
-				Msg("blob server does not have it, trying the next")
+				Msg("blob too large, trying the next")
 			continue
 		}
 		sum := sha256.Sum256(data)

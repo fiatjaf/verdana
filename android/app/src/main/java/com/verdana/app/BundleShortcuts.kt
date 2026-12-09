@@ -129,7 +129,7 @@ object BundleShortcuts {
     private fun icon(ctx: Context, nappIds: List<String>): IconCompat {
         val images = nappIds.distinct().take(4).mapNotNull { id ->
             try {
-                Mobile.nappIcon(id)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                Mobile.nappIcon(id)?.decodeSafeBitmap()
             } catch (_: Exception) {
                 null
             }

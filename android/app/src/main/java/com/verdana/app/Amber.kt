@@ -35,12 +35,19 @@ object Amber {
     // the callback the activities' launchers run: the signer answered, so
     // move the answer over to the backend. Unrelated results (no request
     // id) are ignored.
+    // pendingId is the request the launcher launched Amber for most
+    // recently: a result that names no id (user pressed Back in Amber,
+    // RESULT_CANCELED with null data) is answered against it, so the Go
+    // caller is released instead of hanging out its full 60-second timeout.
+    @Volatile private var pendingId: String? = null
+
     fun handle(r: ActivityResult) {
-        val d = r.data ?: return
-        val id = d.getStringExtra("id")
+        val d = r.data
+        val id = d?.getStringExtra("id")?.takeIf { it.isNotBlank() } ?: pendingId
         if (id == null || id.isBlank()) return
-        val ok = r.resultCode == Activity.RESULT_OK && !d.getBooleanExtra("rejected", false)
-        val answer = d.getStringExtra("result") ?: d.getStringExtra("event") ?: ""
+        if (pendingId == id) pendingId = null
+        val ok = r.resultCode == Activity.RESULT_OK && d != null && !d.getBooleanExtra("rejected", false)
+        val answer = d?.getStringExtra("result") ?: d?.getStringExtra("event") ?: ""
         try {
             Mobile.answerAmber(id, answer, ok)
         } catch (_: Exception) { }
@@ -62,8 +69,10 @@ object Amber {
         }
         val l = launcher ?: return false
         return try {
+            pendingId = id
             l.launch(intent); true
         } catch (_: Exception) {
+            pendingId = null
             false
         }
     }

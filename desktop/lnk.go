@@ -130,6 +130,12 @@ func parseLnk(data []byte) (*lnkLink, error) {
 			pos += 4
 			break
 		}
+		// a hostile file can declare a block that runs off the end (or
+		// wraps the counter via a huge uint32): reject instead of letting
+		// pos grow without bound
+		if size < 4 || size > len(data)-pos {
+			return nil, errors.New("malformed .lnk: invalid extra data block size")
+		}
 		pos += size
 	}
 	if pos > len(data) {

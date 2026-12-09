@@ -47,10 +47,14 @@ func iconFile() string {
 		return ""
 	}
 	dir = filepath.Join(dir, "verdana")
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	// 0700: shortcut icons are per-user cache; no reason for other local
+	// users to read them
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		log.Warn().Err(err).Str("dir", dir).Msg("could not create the icon directory")
 		return ""
 	}
+	// repair a dir an older build made 0755
+	_ = os.Chmod(dir, 0700)
 
 	path := filepath.Join(dir, name)
 	if existing, err := os.ReadFile(path); err != nil || !bytes.Equal(existing, data) {
