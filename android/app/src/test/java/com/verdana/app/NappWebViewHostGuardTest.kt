@@ -67,6 +67,13 @@ class NappWebViewHostGuardTest {
         assertTrue(NappWebView.isForbiddenHost("0x7f.0.0.1"))
     }
 
+    @Test fun `whatwg empty hex labels are blocked`() {
+        // WHATWG URL spec evaluates bare "0x" IPv4 labels as 0:
+        // "0x7f.0x.0x.1" -> 127.0.0.1
+        assertTrue(NappWebView.isForbiddenHost("0x7f.0x.0x.1"))
+        assertTrue(NappWebView.isForbiddenHost("0x"))
+    }
+
     @Test fun `decimal integer ipv4 is blocked`() {
         assertTrue(NappWebView.isForbiddenHost("2130706433"))
     }

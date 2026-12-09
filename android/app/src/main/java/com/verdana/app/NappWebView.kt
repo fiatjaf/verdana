@@ -366,6 +366,9 @@ class NappWebView(
         // canonical four-octet decimal quad (0–255, no leading zeros) is
         // blocked outright; only canonical quads are resolved and checked
         // against the forbidden-address rules.
+        // Matches all-numeric / hex IPv4-like literals including WHATWG
+        // zero-digit hex labels ("0x" evaluates to 0 per WHATWG URL spec).
+        private val IPV4_LIKE_RE = Regex("^([0-9]+|0x[0-9a-f]*)(\\.([0-9]+|0x[0-9a-f]*))*$")
         internal fun isForbiddenHost(rawHost: String): Boolean {
             var host = rawHost.trim().trimEnd('.').trim('[', ']').lowercase()
             val pct = host.indexOf('%')
@@ -385,7 +388,7 @@ class NappWebView(
             // canonical quad may be interpreted — everything else is a
             // parser-differential trap and is blocked regardless of how
             // the JVM would read it.
-            if (Regex("^([0-9]+|0x[0-9a-f]+)(\\.([0-9]+|0x[0-9a-f]+))*$").matches(host)) {
+            if (IPV4_LIKE_RE.matches(host)) {
                 val parts = host.split('.')
                 val canonical = parts.size == 4 && parts.all { p ->
                     p.length <= 3 && (p.length == 1 || p[0] != '0') &&

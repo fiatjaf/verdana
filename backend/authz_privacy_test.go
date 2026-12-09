@@ -376,6 +376,7 @@ func TestServeDevFileBlocksBackslashTraversal(t *testing.T) {
 	dir := t.TempDir()
 	os.MkdirAll(filepath.Join(dir, "sub"), 0700)
 	os.WriteFile(filepath.Join(dir, "secret.txt"), []byte("x"), 0600)
+	os.WriteFile(filepath.Join(dir, "index.html"), []byte("<h1>ok</h1>"), 0600)
 	nappID := "dev~traverse"
 	devNapps.Store(nappID, &devNapp{napp: Napp{ID: nappID}, source: "folder", dir: dir})
 	defer devNapps.Delete(nappID)
@@ -389,6 +390,10 @@ func TestServeDevFileBlocksBackslashTraversal(t *testing.T) {
 	// normal file in the napp folder serves
 	if code := req("/dev/" + nappID + "/secret.txt"); code != 200 {
 		t.Fatalf("in-file request got %d, want 200", code)
+	}
+	// napp root resolves to index.html (guards against F-21 IsLocal regression)
+	if code := req("/dev/" + nappID + "/"); code != 200 {
+		t.Fatalf("root request got %d, want 200", code)
 	}
 	// backslash traversal is refused, not served
 	if code := req("/dev/" + nappID + "/..%5c..%5ctest.json"); code != 404 {

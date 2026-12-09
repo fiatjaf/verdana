@@ -309,8 +309,8 @@ object VerdanaHost : UI {
         val scheme = uri.scheme?.lowercase()
         if (scheme != "https" && scheme != "http") {
             // this callback runs on a Go/JNI thread: UI work must hop to main
-            appContext?.startActivityOnMain {
-                android.widget.Toast.makeText(appContext, "Refusing non-http link", android.widget.Toast.LENGTH_SHORT).show()
+            ctx.startActivityOnMain {
+                android.widget.Toast.makeText(ctx, "Refusing non-http link", android.widget.Toast.LENGTH_SHORT).show()
             }
             return
         }
