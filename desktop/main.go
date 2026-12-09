@@ -462,6 +462,11 @@ func gioMain() {
 						return layoutConfirmLogout(gtx, th, &confirmYesBtn, &confirmNoBtn)
 					}
 
+					if st.Phase != backend.PhaseLogin {
+						// no QR panel anywhere else: stop its countdown ticker
+						stopQRInvalidateTicker()
+					}
+
 					switch st.Phase {
 					case backend.PhaseLogin:
 						if loginBtn.Clicked(gtx) {
@@ -470,7 +475,22 @@ func gioMain() {
 								go backend.Login(input)
 							}
 						}
-						return layoutLogin(gtx, th, &loginEd, &loginBtn, st.LoginErr, st.LoginStatus)
+						if qrLogin.connect.Clicked(gtx) || qrLogin.renew.Clicked(gtx) {
+							go backend.StartNostrConnect(nil)
+						}
+						if qrLogin.cancel.Clicked(gtx) {
+							backend.CancelNostrConnect()
+						}
+						if qrLogin.copyURI.Clicked(gtx) && st.NostrConnectURI != "" {
+							gtx.Execute(clipboard.WriteCmd{
+								Type: "application/text",
+								Data: io.NopCloser(strings.NewReader(st.NostrConnectURI)),
+							})
+						}
+						if st.NostrConnectURI == "" {
+							stopQRInvalidateTicker()
+						}
+						return layoutLogin(gtx, th, &loginEd, &loginBtn, st.LoginErr, st.LoginStatus, st.NostrConnectURI, st.NostrConnectExpiry)
 					case backend.PhaseWelcome:
 						if scratchBtn.Clicked(gtx) {
 							backend.Welcome(false)

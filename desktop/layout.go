@@ -329,6 +329,8 @@ func layoutLogin(
 	btn *widget.Clickable,
 	loginErr string,
 	loginStatus string,
+	ncURI string,
+	ncExpiry int64,
 ) layout.Dimensions {
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -350,6 +352,17 @@ func layoutLogin(
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			pointer.CursorPointer.Add(gtx.Ops)
 			return withTooltip(gtx, btn, "Log in with the nsec or bunker:// URL pasted above", material.Button(th, btn, "Log in").Layout)
+		}),
+		layout.Rigid(layout.Spacer{Height: unit.Dp(20)}.Layout),
+
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if ncURI == "" {
+				pointer.CursorPointer.Add(gtx.Ops)
+				return withTooltip(gtx, &qrLogin.connect,
+					"Connect a phone signer (Amber, Nostr Signer) by scanning a QR",
+					material.Button(th, &qrLogin.connect, "Log in with a signer app (QR)").Layout)
+			}
+			return layoutNostrConnectQR(gtx, th, ncURI, ncExpiry)
 		}),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(20)}.Layout),
 

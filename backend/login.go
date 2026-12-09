@@ -92,6 +92,9 @@ func loginAmber(input string) {
 // signer url, resolves the signer and moves the launcher to its main phase.
 // Blocking: call it from a goroutine.
 func Login(input string) {
+	// any login path supersedes an active nostrconnect QR attempt
+	cancelNostrConnectForLogin()
+
 	if strings.HasPrefix(input, "amber:") {
 		loginAmber(input)
 		return
@@ -211,6 +214,9 @@ func setProfileFromUser(ctx context.Context, pk nostr.PubKey) {
 // Logout forgets the signer and the stored login, and sends the launcher back
 // to its login screen. Open napps are closed: they were talking to that key.
 func Logout() {
+	// a logout ends any nostrconnect QR attempt too (secret and ephemeral
+	// key wiped)
+	cancelNostrConnectForLogin()
 	CloseAllWindows()
 
 	setSessionCancel(nil)
