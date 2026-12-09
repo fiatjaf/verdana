@@ -95,8 +95,11 @@ func StartNostrConnect(relays []string) {
 	att := ncAttempt
 	prev := ncCancel
 	old := ncSession
-	hctx, hcancel := context.WithCancel(context.Background())
-	ncCancel = hcancel
+	// the listen phase shares one 120 s deadline; a dead relay must not
+	// out-stall the others (each relay stream is independent, see
+	// ncRelayListen)
+	htctx, htCancel := context.WithTimeout(context.Background(), nostrConnectTimeout)
+	ncCancel = htCancel
 	ncSession = &nostrConnectSession{
 		attempt: att,
 		sk:      sk,
@@ -117,10 +120,12 @@ func StartNostrConnect(relays []string) {
 	setNostrConnectPanel(uri, expiry.Unix())
 	log.Info().Uint64("attempt", att).Msg("nostrconnect qr login started")
 
+	// non-blocking: StartNostrConnect returns immediately; the handshake
+	// (and its expiry reporting) runs in the background
 	ncWG.Add(1)
 	go func() {
 		defer ncWG.Done()
-		nostrConnectHandshake(hctx, att, sk, pk, secret, valid, time.Now())
+		nostrConnectHandshake(htctx, att, sk, pk, secret, valid, time.Now())
 	}()
 }
 
@@ -226,6 +231,9 @@ func validateNostrConnectResponse(evt nostr.Event, clientSk nostr.SecretKey, exp
 // nostrConnectHandshake listens for the signer's response until it matches,
 // the attempt is superseded/canceled, or the timeout fires. Noise and
 // spoofed/foreign responses are ignored (listening continues).
+// nostrConnectHandshake fans the response listen out to one independent
+// stream per relay (a dead relay can then never stall the others) and
+// reports the expiry when the shared deadline passes.
 func nostrConnectHandshake(ctx context.Context, att uint64, sk nostr.SecretKey, clientPk nostr.PubKey, secret string, relays []string, started time.Time) {
 	if sys.Pool == nil {
 		// fail closed: no relay pool means nothing can be listened on
@@ -233,30 +241,82 @@ func nostrConnectHandshake(ctx context.Context, att uint64, sk nostr.SecretKey, 
 		return
 	}
 	minCreated := nostr.Timestamp(started.Add(-60 * time.Second).Unix())
-	events := sys.Pool.SubscribeMany(ctx, relays, nostr.Filter{
+	for _, relay := range relays {
+		ncWG.Add(1)
+		go func(relay string) {
+			defer ncWG.Done()
+			ncRelayListen(ctx, att, sk, clientPk, secret, relay, minCreated)
+		}(relay)
+	}
+	// the parent goroutine reports the expiry when the shared deadline passes
+	<-ctx.Done()
+	if ctx.Err() == context.DeadlineExceeded {
+		finishNostrConnectTimeout(att)
+	}
+}
+
+// currentNostrConnectAttempt returns the active attempt id, 0 when none.
+func currentNostrConnectAttempt() uint64 {
+	ncMu.Lock()
+	defer ncMu.Unlock()
+	if ncSession == nil {
+		return 0
+	}
+	return ncSession.attempt
+}
+
+// NostrConnectRelayCandidates are the launcher's own configured discovery
+// relays plus the standard nostrconnect defaults, wss-normalized and
+// deduped — the widest set of relays this user plausibly reaches, so one
+// dead or kind-blocked relay can never stall a QR login. The desktop hands
+// these to StartNostrConnect; StartNostrConnect's own hardcoded defaults
+// apply only when the result is empty.
+func NostrConnectRelayCandidates() []string {
+	out := make([]string, 0, 8)
+	seen := make(map[string]bool)
+	add := func(raw string) {
+		r := strings.TrimSpace(raw)
+		if r == "" {
+			return
+		}
+		if !strings.Contains(r, "://") {
+			r = "wss://" + r
+		}
+		u, err := url.Parse(r)
+		if err != nil || u.Host == "" {
+			return
+		}
+		if seen[r] {
+			return
+		}
+		seen[r] = true
+		out = append(out, r)
+	}
+	for _, raw := range Relays() {
+		add(raw)
+	}
+	for _, raw := range defaultNostrConnectRelays {
+		add(raw)
+	}
+	return out
+}
+
+// ncRelayListen is ONE relay's independent response stream. Whichever relay
+// stream sees the signed response first completes the handshake; noise and
+// spoofed/foreign responses are ignored (listening continues).
+func ncRelayListen(ctx context.Context, att uint64, sk nostr.SecretKey, clientPk nostr.PubKey, secret string, relay string, minCreated nostr.Timestamp) {
+	events := sys.Pool.SubscribeMany(ctx, []string{relay}, nostr.Filter{
 		Tags:      nostr.TagMap{"p": []string{clientPk.Hex()}},
 		Kinds:     []nostr.Kind{nostr.KindNostrConnect},
 		Since:     minCreated,
 		LimitZero: true,
 	}, nostr.SubscriptionOptions{Label: "nostrconnect-qr"})
-	timer := time.NewTimer(nostrConnectTimeout)
-	defer timer.Stop()
 
-	for {
-		select {
-		case <-ctx.Done():
-			// canceled or superseded: the canceller wiped the session
-			return
-		case <-timer.C:
-			finishNostrConnectTimeout(att)
-			return
-		case ie, ok := <-events:
-			if !ok {
-				return
-			}
-			if !markNostrConnectResponse(att, ie.Event, sk, secret, minCreated) {
-				return // superseded or canceled: late events are ignored
-			}
+	for ie := range events {
+		if currentNostrConnectAttempt() != att {
+			return // superseded or canceled: late events are ignored
+		}
+		if markNostrConnectResponse(att, ie.Event, sk, secret, minCreated) {
 			establishNostrConnect(att)
 			return
 		}
@@ -281,6 +341,9 @@ func markNostrConnectResponse(att uint64, evt nostr.Event, sk nostr.SecretKey, s
 	defer ncMu.Unlock()
 	if ncSession == nil || ncSession.attempt != att {
 		return false // superseded mid-validation: ignore
+	}
+	if ncSession.signerPk != (nostr.PubKey{}) {
+		return false // already accepted via another relay stream
 	}
 	ncSession.signerPk = signerPk
 	ncSession.secret = "" // single-use: never redeemable again

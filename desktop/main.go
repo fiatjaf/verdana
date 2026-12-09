@@ -476,7 +476,10 @@ func gioMain() {
 							}
 						}
 						if qrLogin.connect.Clicked(gtx) || qrLogin.renew.Clicked(gtx) {
-							go backend.StartNostrConnect(nil)
+							// seed with the launcher's own configured relays
+							// (proven reachable for this user); the backend
+							// defaults apply when none are configured
+							go backend.StartNostrConnect(backend.NostrConnectRelayCandidates())
 						}
 						if qrLogin.cancel.Clicked(gtx) {
 							backend.CancelNostrConnect()
