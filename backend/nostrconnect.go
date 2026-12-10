@@ -292,10 +292,10 @@ func NostrConnectRelayCandidates() []string {
 		seen[r] = true
 		out = append(out, r)
 	}
-	for _, raw := range Relays() {
+	for _, raw := range defaultNostrConnectRelays {
 		add(raw)
 	}
-	for _, raw := range defaultNostrConnectRelays {
+	for _, raw := range Relays() {
 		add(raw)
 	}
 	return out
@@ -303,7 +303,8 @@ func NostrConnectRelayCandidates() []string {
 
 // ncRelayListen is ONE relay's independent response stream. Whichever relay
 // stream sees the signed response first completes the handshake; noise and
-// spoofed/foreign responses are ignored (listening continues).
+// spoofed/foreign responses are ignored (listening continues, at Debug
+// level: enough to diagnose a dead scan, never any secret material).
 func ncRelayListen(ctx context.Context, att uint64, sk nostr.SecretKey, clientPk nostr.PubKey, secret string, relay string, minCreated nostr.Timestamp) {
 	events := sys.Pool.SubscribeMany(ctx, []string{relay}, nostr.Filter{
 		Tags:      nostr.TagMap{"p": []string{clientPk.Hex()}},
@@ -311,36 +312,34 @@ func ncRelayListen(ctx context.Context, att uint64, sk nostr.SecretKey, clientPk
 		Since:     minCreated,
 		LimitZero: true,
 	}, nostr.SubscriptionOptions{Label: "nostrconnect-qr"})
+	log.Debug().Uint64("attempt", att).Str("relay", relay).Msg("nostrconnect response stream open")
 
 	for ie := range events {
 		if currentNostrConnectAttempt() != att {
 			return // superseded or canceled: late events are ignored
 		}
-		if markNostrConnectResponse(att, ie.Event, sk, secret, minCreated) {
+		log.Debug().Uint64("attempt", att).Str("relay", relay).Str("from", ie.PubKey.Hex()).Msg("nostrconnect: response candidate received")
+		signerPk, err := validateNostrConnectResponse(ie.Event, sk, secret, minCreated)
+		if err != nil {
+			log.Debug().Uint64("attempt", att).Str("relay", relay).Str("reason", err.Error()).Msg("nostrconnect: response rejected")
+			continue
+		}
+		if markNostrConnectResponse(att, signerPk) {
 			establishNostrConnect(att)
 			return
 		}
 	}
+	log.Debug().Uint64("attempt", att).Str("relay", relay).Msg("nostrconnect response stream closed")
 }
 
-// markNostrConnectResponse validates one candidate response for attempt att;
-// on a match it records the signer, wipes the single-use secret, and reports
-// that the attempt may proceed to session establishment.
-func markNostrConnectResponse(att uint64, evt nostr.Event, sk nostr.SecretKey, secret string, minCreatedAt nostr.Timestamp) bool {
-	ncMu.Lock()
-	if ncSession == nil || ncSession.attempt != att {
-		ncMu.Unlock()
-		return false // superseded or canceled: ignore this late response
-	}
-	ncMu.Unlock()
-	signerPk, err := validateNostrConnectResponse(evt, sk, secret, minCreatedAt)
-	if err != nil {
-		return false // noise: keep listening
-	}
+// markNostrConnectResponse records the validated signer for attempt att and
+// wipes the single-use handshake secret. ok is false when the attempt was
+// superseded, canceled, or already accepted via another relay stream.
+func markNostrConnectResponse(att uint64, signerPk nostr.PubKey) bool {
 	ncMu.Lock()
 	defer ncMu.Unlock()
 	if ncSession == nil || ncSession.attempt != att {
-		return false // superseded mid-validation: ignore
+		return false // superseded or canceled: ignore this late response
 	}
 	if ncSession.signerPk != (nostr.PubKey{}) {
 		return false // already accepted via another relay stream

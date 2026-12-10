@@ -203,7 +203,7 @@ func TestNostrConnectSessionLifecycle(t *testing.T) {
 	if newAtt == att {
 		t.Fatal("a superseding start must bump the attempt id")
 	}
-	if markNostrConnectResponse(att, nostr.Event{}, sessSk, sessSecret, 0) {
+	if markNostrConnectResponse(att, nostr.GetPublicKey(nostr.Generate())) {
 		t.Fatal("a superseded attempt must not accept late responses")
 	}
 
@@ -212,7 +212,11 @@ func TestNostrConnectSessionLifecycle(t *testing.T) {
 	signerSk := nostr.Generate()
 	valid := signNostrConnectResponse(t, signerSk, sessPk, sessSecret, nostr.Now())
 	minCreated := nostr.Timestamp(time.Now().Add(-time.Minute).Unix())
-	if !markNostrConnectResponse(newAtt, valid, sessSk, sessSecret, minCreated) {
+	validatedSigner, err := validateNostrConnectResponse(valid, sessSk, sessSecret, minCreated)
+	if err != nil {
+		t.Fatalf("a valid live response must validate: %v", err)
+	}
+	if !markNostrConnectResponse(newAtt, validatedSigner) {
 		t.Fatal("a valid live response must be accepted")
 	}
 	ncMu.Lock()
