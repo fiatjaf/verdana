@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"fiatjaf.com/nostr"
-	"fiatjaf.com/nostr/keyer"
 	"fiatjaf.com/nostr/nip44"
 	"fiatjaf.com/nostr/nip46"
 )
@@ -265,12 +264,17 @@ func currentNostrConnectAttempt() uint64 {
 	return ncSession.attempt
 }
 
-// NostrConnectRelayCandidates are the launcher's own configured discovery
-// relays plus the standard nostrconnect defaults, wss-normalized and
-// deduped — the widest set of relays this user plausibly reaches, so one
-// dead or kind-blocked relay can never stall a QR login. The desktop hands
-// these to StartNostrConnect; StartNostrConnect's own hardcoded defaults
-// apply only when the result is empty.
+// NostrConnectRelayCandidates are the relays the desktop's QR login tries,
+// wss-normalized and deduped, in priority order:
+//
+//  1. wss://relay.primal.net — probed reachable and kind-24133-allowing
+//     (2026-12-09/10), leads the list so the signer's first publish lands;
+//  2. the hardcoded defaults (nsec.app, damus.io — availability varies);
+//  3. the launcher's own configured relays (relay.nostrapps.com blocks
+//     kind-24133, so it only ever costs a failed publish, tolerated by the
+//     per-relay streams).
+//
+// StartNostrConnect's own defaults still apply when the result is empty.
 func NostrConnectRelayCandidates() []string {
 	out := make([]string, 0, 8)
 	seen := make(map[string]bool)
@@ -292,12 +296,13 @@ func NostrConnectRelayCandidates() []string {
 		seen[r] = true
 		out = append(out, r)
 	}
-	for _, raw := range defaultNostrConnectRelays {
-		add(raw)
-	}
+	add("wss://relay.primal.net")
+	add("wss://relay.damus.io")
+	add("wss://relay.snort.social")
 	for _, raw := range Relays() {
 		add(raw)
 	}
+	add("wss://relay.nsec.app")
 	return out
 }
 
@@ -314,22 +319,33 @@ func ncRelayListen(ctx context.Context, att uint64, sk nostr.SecretKey, clientPk
 	}, nostr.SubscriptionOptions{Label: "nostrconnect-qr"})
 	log.Debug().Uint64("attempt", att).Str("relay", relay).Msg("nostrconnect response stream open")
 
-	for ie := range events {
-		if currentNostrConnectAttempt() != att {
-			return // superseded or canceled: late events are ignored
-		}
-		log.Debug().Uint64("attempt", att).Str("relay", relay).Str("from", ie.PubKey.Hex()).Msg("nostrconnect: response candidate received")
-		signerPk, err := validateNostrConnectResponse(ie.Event, sk, secret, minCreated)
-		if err != nil {
-			log.Debug().Uint64("attempt", att).Str("relay", relay).Str("reason", err.Error()).Msg("nostrconnect: response rejected")
-			continue
-		}
-		if markNostrConnectResponse(att, signerPk) {
-			establishNostrConnect(att)
+	// select, not range: a dead relay's channel may never close, so
+	// cancellation must come from ctx.Done
+	for {
+		select {
+		case <-ctx.Done():
+			log.Debug().Uint64("attempt", att).Str("relay", relay).Msg("nostrconnect response stream closed")
 			return
+		case ie, ok := <-events:
+			if !ok {
+				log.Debug().Uint64("attempt", att).Str("relay", relay).Msg("nostrconnect response stream closed")
+				return
+			}
+			if currentNostrConnectAttempt() != att {
+				return // superseded or canceled: late events are ignored
+			}
+			log.Debug().Uint64("attempt", att).Str("relay", relay).Str("from", ie.PubKey.Hex()).Msg("nostrconnect: response candidate received")
+			signerPk, err := validateNostrConnectResponse(ie.Event, sk, secret, minCreated)
+			if err != nil {
+				log.Debug().Uint64("attempt", att).Str("relay", relay).Str("reason", err.Error()).Msg("nostrconnect: response rejected")
+				continue
+			}
+			if markNostrConnectResponse(att, signerPk) {
+				establishNostrConnect(att)
+				return
+			}
 		}
 	}
-	log.Debug().Uint64("attempt", att).Str("relay", relay).Msg("nostrconnect response stream closed")
 }
 
 // markNostrConnectResponse records the validated signer for attempt att and
@@ -350,9 +366,22 @@ func markNostrConnectResponse(att uint64, signerPk nostr.PubKey) bool {
 }
 
 // cancelNostrConnectForLogin is the hook Login() and Logout() call so an
-// active QR login is torn down (secret and ephemeral key wiped) the moment
-// another login path takes over or the session ends.
-func cancelNostrConnectForLogin() { cancelNostrConnect("superseded by another login action") }
+// active QR login is torn down (secret and ephemeral key wiped, persisted
+// session dropped) the moment another login path takes over or the session
+// ends.
+func cancelNostrConnectForLogin() {
+	cancelNostrConnect("superseded by another login action")
+	stateMu.Lock()
+	had := state.NCClientKey != (nostr.SecretKey{})
+	state.NCClientKey = nostr.SecretKey{}
+	state.NCSignerKey = ""
+	state.NCRelays = nil
+	write := had && dataDir != ""
+	stateMu.Unlock()
+	if write {
+		saveState()
+	}
+}
 
 // establishNostrConnect turns an accepted handshake into a logged-in bunker
 // session: bind the NIP-46 client to the ephemeral key and the validated
@@ -367,7 +396,16 @@ func establishNostrConnect(att uint64) {
 	sk := ncSession.sk
 	signerPk := ncSession.signerPk
 	relays := ncSession.relays
+	// retire the pending attempt: the deadline goroutine must not fire over
+	// the now-live session, and other streams' late responses must be ignored
+	ncSession = nil
+	ncAttempt++
+	prev := ncCancel
+	ncCancel = nil
 	ncMu.Unlock()
+	if prev != nil {
+		prev()
+	}
 
 	setNostrConnectPanel("", 0) // the QR is consumed
 
@@ -375,25 +413,122 @@ func establishNostrConnect(att uint64) {
 	// but this one must not (see the sessionCancel note in login.go).
 	sessionCtx, cancelSession := context.WithCancel(context.Background())
 	setSessionCancel(cancelSession)
-	bunker := nip46.NewBunker(sessionCtx, sk, signerPk, relays, sys.Pool, func(authURL string) {
-		log.Info().Msg("bunker auth requested")
-	})
+	client, err := newNCClient(sessionCtx, sk, signerPk, relays, sys.Pool)
+	if err != nil {
+		clearSessionCancel(cancelSession)
+		cancelNostrConnect("no signer relay connected")
+		setLoginErr(err.Error())
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(sessionCtx, 60*time.Second)
 	defer cancel()
-	userPk, err := bunker.GetPublicKey(ctx)
+	userPkHex, err := client.call(ctx, "get_public_key", nil)
 	if err != nil {
 		clearSessionCancel(cancelSession)
 		cancelNostrConnect("signer did not answer after scanning")
 		setLoginErr(keyerErr(err).Error())
 		return
 	}
-	setLoggedInKeyer(keyer.NewBunkerSignerFromBunkerClient(bunker), userPk)
+	userPk, err := nostr.PubKeyFromHex(userPkHex)
+	if err != nil {
+		clearSessionCancel(cancelSession)
+		cancelNostrConnect("signer returned an unreadable pubkey")
+		setLoginErr(err.Error())
+		return
+	}
+	setLoggedInKeyer(ncKeyer{c: client, userPk: userPk}, userPk)
 	log.Info().Str("signer", signerPk.Hex()).Str("pubkey", userPk.Hex()).Msg("nostrconnect login successful")
 
-	// a nostrconnect session is not resumable next launch: the ephemeral
-	// client key is memory-only (loginIsResumable stays false for it).
+	// owner decision 2026-12-10: persist the session so an app restart
+	// resumes it without a new scan. state.json is 0600 in a 0700 dir; the
+	// key is the NIP-46 *client* key — its signing power is bounded by the
+	// signer's permission mode (manual-approve = every signature confirmed
+	// on the phone).
+	stateMu.Lock()
+	state.NCClientKey = sk
+	state.NCSignerKey = signerPk.Hex()
+	state.NCRelays = relays
+	saveState()
+	stateMu.Unlock()
+
 	setProfileFromUser(ctx, userPk)
+}
+
+// storedNostrConnect says whether a persisted nostrconnect session can be
+// resumed.
+func storedNostrConnect() bool {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	return state.NCClientKey != (nostr.SecretKey{}) && state.NCSignerKey != "" && len(state.NCRelays) > 0
+}
+
+// nostrConnectResumeTimeout bounds the get_public_key round-trip of a
+// session resume. A var so tests can shorten it.
+var nostrConnectResumeTimeout = 60 * time.Second
+
+// resumeNostrConnect reconnects a persisted nostrconnect session after an
+// app restart: same ephemeral client key, same signer, no scan. If the
+// signer is gone (revoked in Amber, unreachable past the deadline) the
+// persisted session is dropped and the user is asked to log in again.
+func resumeNostrConnect() {
+	stateMu.Lock()
+	sk := state.NCClientKey
+	signerPkHex := state.NCSignerKey
+	relays := append([]string(nil), state.NCRelays...)
+	stateMu.Unlock()
+	if sk == (nostr.SecretKey{}) || sys.Pool == nil {
+		return
+	}
+	signerPk, err := nostr.PubKeyFromHex(signerPkHex)
+	if err != nil {
+		clearNostrConnectPersisted()
+		return
+	}
+	log.Info().Msg("resuming a nostrconnect session")
+	sessionCtx, cancelSession := context.WithCancel(context.Background())
+	setSessionCancel(cancelSession)
+	client, err := newNCClient(sessionCtx, sk, signerPk, relays, sys.Pool)
+	if err != nil {
+		clearSessionCancel(cancelSession)
+		clearNostrConnectPersisted()
+		setLoginErr(err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(sessionCtx, nostrConnectResumeTimeout)
+	defer cancel()
+	userPkHex, err := client.call(ctx, "get_public_key", nil)
+	if err != nil {
+		clearSessionCancel(cancelSession)
+		clearNostrConnectPersisted()
+		setLoginErr("your signer did not answer — the connection may have been revoked; log in again")
+		return
+	}
+	userPk, err := nostr.PubKeyFromHex(userPkHex)
+	if err != nil {
+		clearSessionCancel(cancelSession)
+		clearNostrConnectPersisted()
+		setLoginErr("your signer returned an unreadable pubkey")
+		return
+	}
+	setLoggedInKeyer(ncKeyer{c: client, userPk: userPk}, userPk)
+	log.Info().Str("pubkey", userPk.Hex()).Msg("nostrconnect session resumed")
+	setProfileFromUser(ctx, userPk)
+}
+
+// clearNostrConnectPersisted drops a persisted nostrconnect session from
+// state.json (a no-op when nothing was stored and there is no data dir).
+func clearNostrConnectPersisted() {
+	stateMu.Lock()
+	had := state.NCClientKey != (nostr.SecretKey{})
+	state.NCClientKey = nostr.SecretKey{}
+	state.NCSignerKey = ""
+	state.NCRelays = nil
+	write := had && dataDir != ""
+	stateMu.Unlock()
+	if write {
+		saveState()
+	}
 }
 
 // finishNostrConnectTimeout expires attempt att: wipe, close the listener,

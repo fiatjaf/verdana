@@ -260,3 +260,49 @@ func TestNostrConnectSessionLifecycle(t *testing.T) {
 		t.Fatal("the logout hook must clear the panel state")
 	}
 }
+
+func TestNostrConnectPersistedSession(t *testing.T) {
+	closeSys, err := initSystem(t.TempDir())
+	if err != nil {
+		t.Fatalf("initSystem: %v", err)
+	}
+	t.Cleanup(func() { closeSys(); sys = nil })
+	origResume := nostrConnectResumeTimeout
+	nostrConnectResumeTimeout = 2 * time.Second
+	defer func() { nostrConnectResumeTimeout = origResume }()
+
+	// store + the login-hook drop semantics
+	stateMu.Lock()
+	state.NCClientKey = nostr.Generate()
+	state.NCSignerKey = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	state.NCRelays = []string{"wss://relay.invalid.example"}
+	stateMu.Unlock()
+	if !storedNostrConnect() {
+		t.Fatal("a stored session must be visible to the resume check")
+	}
+	cancelNostrConnectForLogin()
+	if storedNostrConnect() {
+		t.Fatal("the login hook must drop a persisted nostrconnect session")
+	}
+
+	// resume with a dead signer: the attempt must time out, drop the
+	// persisted session and surface a clear error
+	stateMu.Lock()
+	state.NCClientKey = nostr.Generate()
+	state.NCSignerKey = nostr.GetPublicKey(nostr.Generate()).Hex()
+	state.NCRelays = []string{"wss://relay.invalid.example"}
+	stateMu.Unlock()
+	resumeNostrConnect()
+	if storedNostrConnect() {
+		t.Fatal("a dead signer's session must be dropped after resume fails")
+	}
+	stateMu.Lock()
+	cleared := state.NCClientKey == (nostr.SecretKey{})
+	stateMu.Unlock()
+	if !cleared {
+		t.Fatal("persisted key material must be wiped after a failed resume")
+	}
+	if Snapshot().LoginErr == "" {
+		t.Fatal("a failed resume must tell the user to log in again")
+	}
+}

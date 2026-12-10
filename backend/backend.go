@@ -93,9 +93,13 @@ func Start(opts Options) (func(), error) {
 		CheckForUpdates()
 	}()
 
-	// resume the stored login, or ask for one
+	// resume the stored login — a NIP-55 signer reference, or a persisted
+	// nostrconnect session — or ask for one
 	if stored := StoredLogin(); stored != "" {
 		go Login(stored)
+	} else if storedNostrConnect() {
+		setPhase(PhaseLoading)
+		go resumeNostrConnect()
 	} else {
 		setPhase(PhaseLogin)
 	}

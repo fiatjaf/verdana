@@ -15,9 +15,18 @@ import (
 
 // AppState is everything the launcher remembers between runs.
 type AppState struct {
-	ClientKey      nostr.SecretKey `json:"client_key"`
-	Login          string          `json:"login"`
-	Relays         []string        `json:"relays"`
+	ClientKey nostr.SecretKey `json:"client_key"`
+	Login     string          `json:"login"`
+	Relays    []string        `json:"relays"`
+
+	// NCClientKey/NCSignerKey/NCRelays persist a nostrconnect QR-login
+	// session so an app restart resumes it without a new scan (owner
+	// decision 2026-12-10). The file is 0600 inside a 0700 dir; the key is
+	// the NIP-46 *client* key — its signing power is bounded by the
+	// signer's permission mode.
+	NCClientKey    nostr.SecretKey `json:"nc_client_key,omitempty"`
+	NCSignerKey    string          `json:"nc_signer_key,omitempty"`
+	NCRelays       []string        `json:"nc_relays,omitempty"`
 	InstalledNapps map[string]Napp `json:"installed_napps"`
 
 	// PreviewNapps are napps the user opened without installing them (see
