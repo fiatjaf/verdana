@@ -96,7 +96,9 @@ func ensureQRInvalidateTicker() {
 			case <-stop:
 				return
 			case <-t.C:
-				gioWin.Invalidate()
+				if gioWin != nil {
+					gioWin.Invalidate()
+				}
 			}
 		}
 	}()

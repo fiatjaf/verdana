@@ -23,7 +23,9 @@ const nostrConnectTimeout = 120 * time.Second
 
 // defaultNostrConnectRelays are the connect relays used when the caller does
 // not name any: public wss relays a phone signer also reads.
-var defaultNostrConnectRelays = []string{"wss://relay.nsec.app", "wss://relay.damus.io"}
+// probed 2026-12-09/10 from the owner's network: primal/damus/snort allow
+// kind-24133; relay.nsec.app was unreachable throughout (dropped).
+var defaultNostrConnectRelays = []string{"wss://relay.primal.net", "wss://relay.damus.io", "wss://relay.snort.social"}
 
 // nostrConnectFilter is the SSRF filter applied to the connect relays. It is
 // a package variable so tests can run the session lifecycle hermetically.
@@ -227,12 +229,10 @@ func validateNostrConnectResponse(evt nostr.Event, clientSk nostr.SecretKey, exp
 	return evt.PubKey, nil
 }
 
-// nostrConnectHandshake listens for the signer's response until it matches,
-// the attempt is superseded/canceled, or the timeout fires. Noise and
-// spoofed/foreign responses are ignored (listening continues).
 // nostrConnectHandshake fans the response listen out to one independent
-// stream per relay (a dead relay can then never stall the others) and
-// reports the expiry when the shared deadline passes.
+// stream per relay (a dead relay can never stall the others), reports the
+// expiry when the shared deadline passes, and ignores noise and
+// spoofed/foreign responses (listening continues).
 func nostrConnectHandshake(ctx context.Context, att uint64, sk nostr.SecretKey, clientPk nostr.PubKey, secret string, relays []string, started time.Time) {
 	if sys.Pool == nil {
 		// fail closed: no relay pool means nothing can be listened on
@@ -299,10 +299,20 @@ func NostrConnectRelayCandidates() []string {
 	add("wss://relay.primal.net")
 	add("wss://relay.damus.io")
 	add("wss://relay.snort.social")
+	// the launcher's own relays join the tail — except the ones probed bad
+	// for nostrconnect: relay.nostrapps.com kind-blocks 24133 (publish is
+	// refused: "blocked: kind unallowed") and relay.nsec.app was
+	// unreachable from the owner's network all night.
 	for _, raw := range Relays() {
+		host := ""
+		if u, err := url.Parse(strings.TrimSpace(raw)); err == nil {
+			host = strings.ToLower(u.Hostname())
+		}
+		if host == "relay.nostrapps.com" || host == "relay.nsec.app" {
+			continue
+		}
 		add(raw)
 	}
-	add("wss://relay.nsec.app")
 	return out
 }
 
@@ -415,8 +425,11 @@ func establishNostrConnect(att uint64) {
 	setSessionCancel(cancelSession)
 	client, err := newNCClient(sessionCtx, sk, signerPk, relays, sys.Pool)
 	if err != nil {
+		// ncSession is already retired here: canceling the QR attempt now
+		// would kill a NEWER one the user may have started while this
+		// get_public_key call hung — only unwire this session and surface
+		// the error
 		clearSessionCancel(cancelSession)
-		cancelNostrConnect("no signer relay connected")
 		setLoginErr(err.Error())
 		return
 	}
@@ -426,14 +439,12 @@ func establishNostrConnect(att uint64) {
 	userPkHex, err := client.call(ctx, "get_public_key", nil)
 	if err != nil {
 		clearSessionCancel(cancelSession)
-		cancelNostrConnect("signer did not answer after scanning")
 		setLoginErr(keyerErr(err).Error())
 		return
 	}
 	userPk, err := nostr.PubKeyFromHex(userPkHex)
 	if err != nil {
 		clearSessionCancel(cancelSession)
-		cancelNostrConnect("signer returned an unreadable pubkey")
 		setLoginErr(err.Error())
 		return
 	}
@@ -477,12 +488,19 @@ func resumeNostrConnect() {
 	signerPkHex := state.NCSignerKey
 	relays := append([]string(nil), state.NCRelays...)
 	stateMu.Unlock()
-	if sk == (nostr.SecretKey{}) || sys.Pool == nil {
+	if sk == (nostr.SecretKey{}) {
+		clearNostrConnectPersisted()
+		setLoginErr("stored nostrconnect session is incomplete — log in again")
+		return
+	}
+	if sys.Pool == nil {
+		setLoginErr("no relay pool for the stored nostrconnect session")
 		return
 	}
 	signerPk, err := nostr.PubKeyFromHex(signerPkHex)
 	if err != nil {
 		clearNostrConnectPersisted()
+		setLoginErr("stored nostrconnect session is unreadable — log in again")
 		return
 	}
 	log.Info().Msg("resuming a nostrconnect session")

@@ -305,4 +305,7 @@ func TestNostrConnectPersistedSession(t *testing.T) {
 	if Snapshot().LoginErr == "" {
 		t.Fatal("a failed resume must tell the user to log in again")
 	}
+	if Snapshot().Phase != PhaseLogin {
+		t.Fatalf("a failed resume must land back on the login screen, got phase %q", Snapshot().Phase)
+	}
 }

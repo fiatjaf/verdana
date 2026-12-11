@@ -15,15 +15,12 @@ import (
 	"fiatjaf.com/nostr/nip46"
 )
 
-// ncClient is a relay-independent NIP-46 client bound to one signer. Unlike
-// nip46.NewBunker — which waits for subscription EOSE across every relay and
-// therefore hangs forever when one relay is down (observed live,
-// 2026-12-10) — each relay here gets an independent request stream, and a
-// request is published best-effort on every relay: one dead relay only
-// loses itself.
+// ncTransport carries NIP-46 events to one relay. Close releases the
+// underlying connection (websocket + reader goroutines).
 type ncTransport interface {
 	Publish(ctx context.Context, evt nostr.Event) error
 	URL() string
+	Close() error
 }
 
 type relayTransport struct{ rl *nostr.Relay }
@@ -33,6 +30,8 @@ func (t relayTransport) Publish(ctx context.Context, evt nostr.Event) error {
 }
 
 func (t relayTransport) URL() string { return t.rl.URL }
+
+func (t relayTransport) Close() error { return t.rl.Close() }
 
 // ncClient is a relay-independent NIP-46 client bound to one signer. Unlike
 // nip46.NewBunker — which waits for subscription EOSE across every relay and
@@ -88,14 +87,17 @@ func newNCClientOnTransports(ctx context.Context, sk nostr.SecretKey, signerPk n
 	}
 
 	filter := nostr.Filter{
-		Kinds:     []nostr.Kind{nostr.KindNostrConnect},
-		Tags:      nostr.TagMap{"p": []string{pk.Hex()}},
-		Since:     nostr.Now(),
+		Tags:  nostr.TagMap{"p": []string{pk.Hex()}},
+		Kinds: []nostr.Kind{nostr.KindNostrConnect},
+		// 60 s of clock-skew tolerance: a phone signer whose clock trails
+		// the desktop must not get its response dropped by the relay
+		Since:     nostr.Timestamp(int64(nostr.Now()) - 60),
 		LimitZero: true,
 	}
 	for _, t := range transports {
 		events := pool.SubscribeMany(ctx, []string{t.URL()}, filter, nostr.SubscriptionOptions{Label: "nostrconnect-qr"})
 		go func(t ncTransport, evts <-chan nostr.RelayEvent) {
+			defer t.Close() // no websocket/socket leak across login cycles
 			for {
 				select {
 				case <-ctx.Done():
@@ -113,8 +115,13 @@ func newNCClientOnTransports(ctx context.Context, sk nostr.SecretKey, signerPk n
 }
 
 // handleResponse decrypts one kind-24133 event into a NIP-46 response and
-// delivers it to the pending call waiting on its id (if any).
+// delivers it to the pending call waiting on its id (if any). Only events
+// from OUR signer are accepted — kind, sender and signature are verified
+// before any decryption, so a relay observer cannot inject responses.
 func (c *ncClient) handleResponse(evt nostr.Event) {
+	if evt.Kind != nostr.KindNostrConnect || evt.PubKey != c.signerPk || !evt.VerifySignature() {
+		return
+	}
 	ck, err := nip44.GenerateConversationKey(evt.PubKey, c.sk)
 	if err != nil {
 		return
@@ -133,8 +140,14 @@ func (c *ncClient) handleResponse(evt nostr.Event) {
 	c.mu.Lock()
 	ch, ok := c.pending[resp.ID]
 	c.mu.Unlock()
-	if ok && ch != nil {
-		ch <- resp
+	if !ok || ch == nil {
+		return
+	}
+	// two relays may deliver the same response before call() cleans up:
+	// never block a pump on a delivered id
+	select {
+	case ch <- resp:
+	default:
 	}
 }
 
@@ -209,9 +222,8 @@ func (c *ncClient) call(ctx context.Context, method string, params []string) (st
 // ncKeyer adapts an ncClient to nostr.Keyer for the launcher's napp
 // sessions: same shape as keyer.BunkerSigner, minus the EOSE hang.
 type ncKeyer struct {
-	c       *ncClient
-	userPk  nostr.PubKey
-	onEvent func(evt *nostr.Event) // optional hook (unused by default)
+	c      *ncClient
+	userPk nostr.PubKey
 }
 
 var _ nostr.Keyer = ncKeyer{}

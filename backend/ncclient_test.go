@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -23,6 +24,8 @@ func (f fakeTransport) Publish(ctx context.Context, evt nostr.Event) error {
 }
 
 func (f fakeTransport) URL() string { return "fake://signer" }
+
+func (f fakeTransport) Close() error { return nil }
 
 func mustCK(t *testing.T, requester nostr.PubKey, signerSk nostr.SecretKey) [32]byte {
 	t.Helper()
@@ -103,4 +106,135 @@ func TestNCClientCallFailsClosedWithoutTransports(t *testing.T) {
 	if _, err := c.call(ctx, "get_public_key", nil); err == nil {
 		t.Fatal("a client with no transports must fail closed")
 	}
+}
+
+func TestNCClientHandleResponseRejectsForeignAndBadSig(t *testing.T) {
+	clientSk := nostr.Generate()
+	clientPk := nostr.GetPublicKey(clientSk)
+	signerSk := nostr.Generate()
+	signerPk := nostr.GetPublicKey(signerSk)
+	foreignSk := nostr.Generate()
+
+	c := &ncClient{
+		sk:       clientSk,
+		pk:       clientPk,
+		signerPk: signerPk,
+		pending:  make(map[string]chan nip46.Response),
+	}
+	ch := make(chan nip46.Response, 1)
+	c.pending["t1"] = ch
+
+	build := func(sk nostr.SecretKey, kind nostr.Kind) nostr.Event {
+		resp := nip46.Response{ID: "t1", Result: "x"}
+		ck, err := nip44.GenerateConversationKey(clientPk, sk)
+		if err != nil {
+			t.Fatalf("conversation key: %v", err)
+		}
+		content, err := nip44.Encrypt(resp.String(), ck)
+		if err != nil {
+			t.Fatalf("nip44 encrypt: %v", err)
+		}
+		evt := nostr.Event{
+			PubKey:    nostr.GetPublicKey(sk),
+			CreatedAt: nostr.Now(),
+			Kind:      kind,
+			Tags:      nostr.Tags{nostr.Tag{"p", clientPk.Hex()}},
+			Content:   content,
+		}
+		if err := evt.Sign(sk); err != nil {
+			t.Fatalf("sign: %v", err)
+		}
+		return evt
+	}
+
+	notDelivered := func(stage string) {
+		t.Helper()
+		select {
+		case r := <-ch:
+			t.Fatalf("%s: response was delivered (%+v)", stage, r)
+		default:
+		}
+	}
+
+	// correctly signed, but by a FOREIGN signer: rejected on sender check
+	c.handleResponse(build(foreignSk, nostr.KindNostrConnect))
+	notDelivered("foreign signer")
+
+	// our signer, but a tampered signature: rejected on VerifySignature
+	bad := build(signerSk, nostr.KindNostrConnect)
+	for i := 0; i < len(bad.Sig); i++ {
+		if bad.Sig[i] != 'f' {
+			bad.Sig[i] = 'f'
+			break
+		}
+	}
+	c.handleResponse(bad)
+	notDelivered("tampered signature")
+
+	// valid signature, but wrong kind: rejected on the kind check
+	c.handleResponse(build(signerSk, 1))
+	notDelivered("wrong kind")
+
+	// the real thing: our signer, right kind, valid signature — delivered
+	c.handleResponse(build(signerSk, nostr.KindNostrConnect))
+	select {
+	case r := <-ch:
+		if r.Result != "x" {
+			t.Fatalf("delivered response has result %q", r.Result)
+		}
+	default:
+		t.Fatal("a valid response from our signer was not delivered")
+	}
+
+	// duplicate delivery (two relays, same id) must not block the pump
+	c.handleResponse(build(signerSk, nostr.KindNostrConnect))
+}
+
+func TestNCClientTransportsClosedOnCancel(t *testing.T) {
+	pool := nostr.NewPool()
+	closed := make(chan string, 4)
+
+	mk := func(name string) ncTransport {
+		return closableTransport{
+			fakeTransport{onPublish: func(nostr.Event) error { return errors.New("no") }},
+			func() { closed <- name },
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	sk := nostr.Generate()
+	signerPk := nostr.GetPublicKey(sk)
+	_, err := newNCClientOnTransports(ctx, sk, signerPk, []ncTransport{
+		mk("a"), mk("b"),
+	}, pool)
+	if err != nil {
+		t.Fatalf("newNCClientOnTransports: %v", err)
+	}
+	cancel()
+	deadline := time.Now().Add(3 * time.Second)
+	got := 0
+	for time.Now().Before(deadline) {
+		select {
+		case <-closed:
+			got++
+		default:
+		}
+		if got == 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got != 2 {
+		t.Fatalf("expected both transports closed on ctx cancel, got %d", got)
+	}
+}
+
+type closableTransport struct {
+	fakeTransport
+	onClose func()
+}
+
+func (t closableTransport) Close() error {
+	t.onClose()
+	return nil
 }
