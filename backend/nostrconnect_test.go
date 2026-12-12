@@ -286,7 +286,10 @@ func TestNostrConnectPersistedSession(t *testing.T) {
 	}
 
 	// resume with a dead signer: the attempt must time out, drop the
-	// persisted session and surface a clear error
+	// persisted session and surface a clear error — starting from
+	// PhaseLoading like Start() does, so the real PhaseLoading → PhaseLogin
+	// transition is what gets tested
+	setPhase(PhaseLoading)
 	stateMu.Lock()
 	state.NCClientKey = nostr.Generate()
 	state.NCSignerKey = nostr.GetPublicKey(nostr.Generate()).Hex()

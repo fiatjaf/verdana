@@ -31,11 +31,13 @@ var defaultNostrConnectRelays = []string{"wss://relay.primal.net", "wss://relay.
 // a package variable so tests can run the session lifecycle hermetically.
 var nostrConnectFilter = filterAllowedRelayURLs
 
-// nostrConnectSession is one in-memory QR login attempt. Nothing in it is
-// ever persisted: the handshake secret is single-use (wiped the moment the
-// signer's response is accepted), and the ephemeral client key lives only as
-// long as the session — required in memory for the NIP-46 RPCs — wiped on
-// cancel, timeout, error and logout.
+// nostrConnectSession is one QR login attempt. The handshake secret is
+// single-use (wiped the moment the signer's response is accepted) and the
+// ephemeral client key lives only as long as the session — required in
+// memory for the NIP-46 RPCs — wiped on cancel, timeout, error and logout.
+// On success the session is PERSISTED to state.json (NCClientKey et al.,
+// owner decision 2026-12-10) so an app restart resumes it without a new
+// scan; Logout drops the persisted copy.
 type nostrConnectSession struct {
 	attempt  uint64
 	sk       nostr.SecretKey
