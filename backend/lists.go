@@ -3,6 +3,9 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"time"
 
@@ -12,6 +15,8 @@ import (
 	"fiatjaf.com/nostr/sdk"
 	"fiatjaf.com/nostr/sdk/cache"
 	"fiatjaf.com/nostr/sdk/hints"
+
+	"verdana/backend/wasmhost"
 )
 
 // The launcher promises napps the same data-loading surface the web launcher
@@ -550,9 +555,13 @@ func loadNostrUser(ctx context.Context, input string, extraRelays []string) (map
 	if pp == nil {
 		return nil, errNotFound("could not decode " + preview(input, 40))
 	}
-	for _, r := range append(pp.Relays, extraRelays...) {
+	// every relay here is napp-controlled (decoded pointer relays plus what
+	// the napp passed in) or remote content (the profile's own relay list):
+	// none of it may aim the launcher's hints — and soon its dials — at
+	// forbidden addresses
+	for _, r := range filterAllowedRelayURLs(ctx, append(pp.Relays, extraRelays...)) {
 		if r != "" && !sdk.IsVirtualRelay(r) {
-			sys.Hints.Save(pp.PublicKey, nostr.NormalizeURL(r), hints.LastInHint, nostr.Now())
+			sys.Hints.Save(pp.PublicKey, r, hints.LastInHint, nostr.Now())
 		}
 	}
 	pm := sys.FetchProfileMetadata(ctx, pp.PublicKey)
@@ -572,10 +581,20 @@ func loadEvent(ctx context.Context, codeRaw json.RawMessage, relays []string, au
 		return nil
 	}
 
-	pointer, label := resolveLoadEventPointer(codeRaw, relays, author)
+	// the napp controls both the reference and any relays it names: none of
+	// them may aim the fetch at forbidden addresses
+	pointer, label := resolveLoadEventPointer(codeRaw, filterAllowedRelayURLs(ctx, relays), author)
 	if pointer == nil {
 		log.Debug().Str("code", label).Msg("loadEvent: not an event reference")
 		return nil
+	}
+	switch p := pointer.(type) {
+	case nostr.EventPointer:
+		p.Relays = filterAllowedRelayURLs(ctx, p.Relays)
+		pointer = p
+	case nostr.EntityPointer:
+		p.Relays = filterAllowedRelayURLs(ctx, p.Relays)
+		pointer = p
 	}
 
 	fetchCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -752,6 +771,49 @@ type relayInfoEntry struct {
 
 var relayInfoCache = mustNewCache[string, relayInfoEntry](256)
 
+// fetchRelayInfoGuarded is loadRelayInfo's NIP-11 fetch: the same request
+// nip11.Fetch makes, but through the guarded client (dial-time address
+// checks, no redirect following) with a body cap. The isAllowedRelayURL
+// gate at the call site checks the hostname; this closes the two things a
+// hostname check cannot — DNS-rebinding TOCTOU and 302 redirects to
+// forbidden addresses.
+func fetchRelayInfoGuarded(ctx context.Context, normalized string) (*nip11.RelayInformationDocument, error) {
+	httpURL := normalized
+	switch {
+	case strings.HasPrefix(httpURL, "wss://"):
+		httpURL = "https://" + strings.TrimPrefix(httpURL, "wss://")
+	case strings.HasPrefix(httpURL, "ws://"):
+		httpURL = "http://" + strings.TrimPrefix(httpURL, "ws://")
+	}
+	target, err := wasmhost.ValidateWebURL(httpURL)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/nostr+json")
+	resp, err := wasmhost.GuardedHTTPClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, fmt.Errorf("status %s", resp.Status)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	var info nip11.RelayInformationDocument
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return nil, err
+	}
+	info.URL = normalized
+	return &info, nil
+}
+
 func loadRelayInfo(ctx context.Context, url string) map[string]any {
 	url = strings.TrimSpace(url)
 	if url == "" {
@@ -766,7 +828,11 @@ func loadRelayInfo(ctx context.Context, url string) map[string]any {
 
 	fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	info, err := nip11.Fetch(fetchCtx, normalized)
+	if err := isAllowedRelayURL(fetchCtx, normalized); err != nil {
+		log.Warn().Err(err).Str("relay", normalized).Msg("refused loadRelayInfo for forbidden address")
+		return nil
+	}
+	info, err := fetchRelayInfoGuarded(fetchCtx, normalized)
 	if err != nil {
 		log.Debug().Err(err).Str("relay", normalized).Msg("loadRelayInfo failed")
 		return nil

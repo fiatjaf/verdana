@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -120,7 +123,11 @@ func nappEnv(spec backend.WindowSpec) []string {
 // and wires its stdout to the backend.
 func spawnShell(exe, instance string, env []string) (*shellTransport, error) {
 	cmd := exec.Command(exe)
-	cmd.Env = append(os.Environ(), env...)
+	baseEnv := os.Environ()
+	if tmpDir, err := userPrivateCacheDir("tmp"); err == nil {
+		baseEnv = withPrivateTempEnv(baseEnv, tmpDir)
+	}
+	cmd.Env = append(baseEnv, env...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -160,13 +167,52 @@ func (ct *shellTransport) Close() {
 }
 
 // readChild hands everything the shell says to the backend, until it exits.
-func readChild(ct *shellTransport, stdout io.ReadCloser) {
-	dec := json.NewDecoder(stdout)
+// maxWireMsgBytes caps one wire message from a shell. The biggest legitimate
+// message is a napp.saveFile answer: 64 MiB of file data base64-encoded
+// (96 MiB of text) — anything longer is a runaway shell, not traffic.
+const maxWireMsgBytes = 96 << 20
+
+// readLineCapped reads one \n-terminated line, failing instead of buffering
+// past cap.
+func readLineCapped(r *bufio.Reader, cap int) ([]byte, error) {
+	var line []byte
 	for {
-		var m backend.WireMsg
-		if err := dec.Decode(&m); err != nil {
+		frag, err := r.ReadSlice('\n')
+		line = append(line, frag...)
+		if err != nil {
+			if err == bufio.ErrBufferFull {
+				if len(line) > cap {
+					return nil, errWireTooLong
+				}
+				continue
+			}
+			return nil, err
+		}
+		if len(line) > cap {
+			return nil, errWireTooLong
+		}
+		return line, nil
+	}
+}
+
+var errWireTooLong = errors.New("wire message exceeds the size cap")
+
+func readChild(ct *shellTransport, stdout io.ReadCloser) {
+	br := bufio.NewReaderSize(stdout, 64*1024)
+	for {
+		line, err := readLineCapped(br, maxWireMsgBytes)
+		if err != nil {
 			log.Debug().Str("instance", ct.instance).Err(err).Msg("napp shell stdout ended")
 			break
+		}
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+		var m backend.WireMsg
+		if err := json.Unmarshal(line, &m); err != nil {
+			log.Warn().Str("instance", ct.instance).Err(err).Msg("invalid wire message from napp shell")
+			continue
 		}
 		backend.HandleMessage(ct.instance, m)
 	}
@@ -207,6 +253,13 @@ func shellExePath(name string) string {
 	path, err := extractShell(name)
 	if err == nil && path != "" {
 		return path
+	}
+	if isProdBuild {
+		// a release build resolves shells only from its verified private
+		// cache: the CWD fallback below would let a local attacker seed
+		// ./child/child (or ./wasmchild/wasmchild) and hijack every napp
+		// window the launcher opens (F-24a)
+		log.Fatal().Str("shell", name).Msg("shell binary missing from a production build")
 	}
 	exe, err := os.Executable()
 	if err == nil {

@@ -172,10 +172,11 @@ object VerdanaHost : UI {
     }
 
     // answer files a prompt's answer. skip is the indexes of the items
-    // (relays) the user unticked.
+    // (relays) the user unticked. The prompt's answerToken goes along: the
+    // backend drops answers without it.
     fun answer(p: Prompt, ok: Boolean, scope: String, skip: List<Int> = listOf()) {
         prompt = null
-        Mobile.answerPrompt(p.id, ok, 0, scope, skip.joinToString(","))
+        Mobile.answerPrompt(p.id, p.answerToken, ok, 0, scope, skip.joinToString(","))
     }
 
     // promptFor is the question this window has to cover, or null: a prompt
@@ -183,7 +184,10 @@ object VerdanaHost : UI {
     // launcher belongs wherever the launcher happens to be.
     fun promptFor(instance: String): Prompt? {
         val p = prompt ?: return null
-        return if (p.instance.isBlank() || p.instance == instance) p else null
+        // strictly the asking window's own prompt: launcher questions
+        // (blank instance) belong to MainActivity's promptFor(""), never to
+        // a napp window — a napp must not answer the launcher's questions
+        return if (p.instance == instance) p else null
     }
 
     fun toggleTheme() {
@@ -230,8 +234,11 @@ object VerdanaHost : UI {
     }
 
     override fun stateChanged() {
-        val snapshot = Mobile.state()
+        // the snapshot is taken inside the posted runnable: a read here
+        // (off-main, between Go notifications) could let an older snapshot
+        // overwrite newer UI state (F-10)
         android.os.Handler(android.os.Looper.getMainLooper()).post {
+            val snapshot = Mobile.state()
             val before = state.unhandledAction
             state = parseState(snapshot)
             // an action nobody handles, fired from a napp window or a link:
@@ -251,8 +258,10 @@ object VerdanaHost : UI {
     }
 
     override fun promptsChanged() {
-        val current = Mobile.currentPrompt()
         appContext?.startActivityOnMain {
+            // read inside the posted runnable, like stateChanged: the value
+            // handed to the UI must be the latest the Go side has
+            val current = Mobile.currentPrompt()
             val p = parsePrompt(current)
             prompt = p
             // A question a napp asked belongs over that napp's window, and a
@@ -294,6 +303,17 @@ object VerdanaHost : UI {
 
     override fun openLink(url: String) {
         val ctx = appContext ?: return
+        // only http(s) leaves the app: a napp must not be able to fire
+        // arbitrary intents (content:, file:, intent:...) at Android
+        val uri = android.net.Uri.parse(url.trim())
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "https" && scheme != "http") {
+            // this callback runs on a Go/JNI thread: UI work must hop to main
+            ctx.startActivityOnMain {
+                android.widget.Toast.makeText(ctx, "Refusing non-http link", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         ctx.startActivityOnMain {
             try {
                 ctx.startActivity(

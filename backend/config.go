@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -299,7 +300,16 @@ func parseBundleTag(tag nostr.Tag) (ConfigBundle, error) {
 		return b, errors.New("bundle with no name")
 	}
 	if len(tag) > 2 {
-		b.Icon = strings.TrimSpace(tag[2])
+		// the icon url is fetched from the launcher on every Home tab
+		// render: https-only, so a config event cannot plant a cleartext
+		// tracking beacon there
+		if raw := strings.TrimSpace(tag[2]); raw != "" {
+			if u, err := url.Parse(raw); err == nil && strings.EqualFold(u.Scheme, "https") && u.Host != "" {
+				b.Icon = raw
+			} else {
+				log.Warn().Str("bundle", b.Name).Str("icon", raw).Msg("ignoring non-https bundle icon url")
+			}
+		}
 	}
 	for _, item := range tag[min(3, len(tag)):] {
 		entries, err := parseBundleItem(item)
@@ -386,6 +396,32 @@ func (c NappConfiguration) lines() []string {
 
 // sections are lines grouped under what they touch, the way the prompt
 // asking to apply the configuration shows them.
+// securityWarning names, in one line each, everything this configuration
+// would weaken — the part of the prompt a scroll can hide otherwise (F-06).
+func (c NappConfiguration) securityWarning() []string {
+	var risks []string
+	if c.Sign == DecisionAllow {
+		risks = append(risks, "lets napps sign events without asking")
+	}
+	if c.Publish == DecisionAllow {
+		risks = append(risks, "lets napps publish events without asking")
+	}
+	if c.OpenLinks == LinksAll {
+		risks = append(risks, "lets napps open links without asking")
+	}
+	if c.ReadAuth != nil && *c.ReadAuth {
+		risks = append(risks, "authenticates to relays when reading")
+	}
+	for _, h := range c.Handlers {
+		if h.Mode == HandlerForced {
+			// list every forced handler: a benign-looking first entry must
+			// not hide a sensitive one further down the list
+			risks = append(risks, "forces \u201c"+h.Action+"\u201d directly to "+nappName(h.Target)+" with no picker")
+		}
+	}
+	return risks
+}
+
 func (c NappConfiguration) sections() []PromptSection {
 	var sections []PromptSection
 	add := func(heading string, lines []string) {
@@ -393,6 +429,10 @@ func (c NappConfiguration) sections() []PromptSection {
 			sections = append(sections, PromptSection{Heading: heading, Lines: lines})
 		}
 	}
+
+	// Permissions come FIRST: the security-relevant part of a configuration
+	// must not be the thing a small screen scrolls away (F-06)
+	add("Permissions", c.permissionLines())
 
 	var napps []string
 	for _, ref := range c.Napps {
@@ -422,7 +462,6 @@ func (c NappConfiguration) sections() []PromptSection {
 	}
 	add("Pinned to the home tab", pins)
 
-	add("Permissions", c.permissionLines())
 	return sections
 }
 
@@ -463,18 +502,26 @@ func (c NappConfiguration) permissionLines() []string {
 // label is a napp reference as a line can say it: the napp's name when the
 // launcher has seen it, its address or event id otherwise.
 func (ref NappRef) label() string {
+	byAuthor := ""
 	if ref.Addr != "" {
-		if id, err := nappIDFromAddr(ref.Addr); err == nil {
-			if name := nappName(id); name != id {
-				return name
-			}
-		}
 		if ptr, err := nostr.ParseAddrString(ref.Addr); err == nil {
-			return "“" + ptr.Identifier + "”"
+			byAuthor = ptr.PublicKey.Hex()[:12] + "…"
+			if id, err := nappIDFromAddr(ref.Addr); err == nil {
+				if name := nappName(id); name != id {
+					// a d tag alone is spoofable ("thread-viewer" from any
+					// author reads like the real napp): name the author too
+					return name + " (by " + byAuthor + ")"
+				}
+			}
+			if ptr.Identifier != "" {
+				return "“" + ptr.Identifier + "” (by " + byAuthor + ")"
+			}
+			return ref.Addr
 		}
 		return ref.Addr
 	}
-	return "the napp " + ref.ID.Hex()[:12] + "…"
+	byAuthor = ref.Author.Hex()[:12] + "…"
+	return "the napp " + ref.ID.Hex()[:12] + "… (by " + byAuthor + ")"
 }
 
 // label is a pin as a line can say it: the bundle's name, or the napp's.
@@ -510,7 +557,13 @@ func offerConfiguration(evt nostr.Event) {
 			SetFetchErr(c.Label() + ": this configuration has nothing in it")
 			return
 		}
+		warning := c.securityWarning()
+		var warningLine string
+		if len(warning) > 0 {
+			warningLine = "Security impact: " + strings.Join(warning, "; ") + "."
+		}
 		p := newPrompt("launcher", "Apply the configuration “"+c.Label()+"”?", PromptBody{
+			Warning:  warningLine,
 			Sections: c.sections(),
 		}, nil)
 		enqueuePrompt(p)
@@ -751,7 +804,15 @@ func fetchNappRef(ref NappRef) (Napp, error) {
 	var ptr nostr.Pointer
 	var relays []string
 	if ref.Relay != "" {
-		relays = []string{ref.Relay}
+		// the relay comes from a remote kind:35133 event: it does not aim
+		// the fetch at forbidden addresses (bounded: DNS resolution must
+		// not hang the caller)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		relays = filterAllowedRelayURLs(ctx, []string{ref.Relay})
+		cancel()
+		if len(relays) == 0 {
+			return Napp{}, errors.New("refusing napp relay " + ref.Relay)
+		}
 	}
 	what := ref.Addr
 	if ref.Addr != "" {

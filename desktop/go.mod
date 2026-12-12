@@ -56,10 +56,12 @@ require (
 	github.com/ebitengine/purego v0.8.2 // indirect
 )
 
-require verdana/backend v0.0.0
+require (
+	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
+	verdana/backend v0.0.0
+)
 
 require (
-	fiatjaf.com/promenade v0.4.5-0.20261005032418-d2a5b39e7d33 // indirect
 	github.com/RoaringBitmap/roaring v1.9.4 // indirect
 	github.com/andybalholm/brotli v1.1.1 // indirect
 	github.com/bits-and-blooms/bitset v1.17.0 // indirect

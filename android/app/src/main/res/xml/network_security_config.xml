@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Release build: cleartext denied everywhere. The loopback/emulator
+     exceptions the dev workflow needs live in the debug variant only
+     (src/debug/res/xml), so a production web napp cannot reach the
+     phone's local services over http. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>

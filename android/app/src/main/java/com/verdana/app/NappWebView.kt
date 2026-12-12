@@ -126,14 +126,37 @@ class NappWebView(
             },
         )
 
+        // isForbiddenRequestHost delegates to the companion object's pure
+        // host-string check: the webview must not reach localhost, the
+        // emulator dev host, or any IP literal that resolves to a forbidden
+        // address. The logic lives in the companion object so a JVM unit
+        // test can exercise it without Robolectric.
+        fun isForbiddenRequestHost(url: android.net.Uri): Boolean {
+            return isForbiddenHost(url.host ?: return false)
+        }
+
+        fun forbiddenResponse(): android.webkit.WebResourceResponse =
+            android.webkit.WebResourceResponse(
+                "text/plain", "utf-8", 403, "Forbidden",
+                emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)),
+            )
+
         view.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
                 v: WebView,
                 request: WebResourceRequest,
             ): WebResourceResponse? =
-                // only the napp's own origin is its files: anything else
-                // (an api, an avatar host) goes to the network as asked
-                if (isNappOrigin(request.url)) serve(request.url.path ?: "/") else null
+                when {
+                    // only the napp's own origin is its files
+                    isNappOrigin(request.url) -> serve(request.url.path ?: "/")
+                    // a web napp must not probe the phone's (or the
+                    // emulator host's) local services over cleartext:
+                    // loopback, 0.0.0.0/8 and link-local are refused
+                    // outright (F-07); everything else goes to the network
+                    // as asked, TLS or not, per the network security config
+                    isForbiddenRequestHost(request.url) -> forbiddenResponse()
+                    else -> null
+                }
 
             override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
                 // Only the napp's exact origin may navigate the main frame.
@@ -329,5 +352,55 @@ class NappWebView(
     if (e.touches.length === 1) host.postMessage(blocked(e.target) ? "0" : "1")
   }, { capture: true, passive: true })
 })()"""
+
+        // isForbiddenHost is the pure host-string check that the webview's
+        // interceptor calls for every request. Separated from the init-block
+        // closure so a JVM unit test can exercise it without Robolectric.
+        //
+        // The renderer (Chromium, WHATWG URL spec) and the JVM disagree on
+        // non-canonical IPv4 literals: Java reads "0177.0.0.1" as decimal
+        // 177.0.0.1 (public) while Chromium reads it as octal 127.0.0.1
+        // (loopback). Same for hex labels (0x7f.0.0.1), bare integers
+        // (2130706433) and shorthand (127.1). Since the decision cannot be
+        // delegated to either parser, ANY IPv4-like host that is not a
+        // canonical four-octet decimal quad (0–255, no leading zeros) is
+        // blocked outright; only canonical quads are resolved and checked
+        // against the forbidden-address rules.
+        // Matches all-numeric / hex IPv4-like literals including WHATWG
+        // zero-digit hex labels ("0x" evaluates to 0 per WHATWG URL spec).
+        private val IPV4_LIKE_RE = Regex("^([0-9]+|0x[0-9a-f]*)(\\.([0-9]+|0x[0-9a-f]*))*$")
+        internal fun isForbiddenHost(rawHost: String): Boolean {
+            var host = rawHost.trim().trimEnd('.').trim('[', ']').lowercase()
+            val pct = host.indexOf('%')
+            if (pct >= 0) host = host.substring(0, pct)
+            if (host.isEmpty()) return false
+            if (host == "localhost" || host.endsWith(".localhost")) return true
+            if (host.startsWith("10.0.2.")) return true
+            if (host.contains(':')) {
+                // IPv6 literal (brackets already stripped): resolve and
+                // apply the shared forbidden-address rules; unparseable
+                // fails closed
+                val addr = runCatching { java.net.InetAddress.getByName(host) }.getOrNull()
+                    ?: return true // fail closed
+                return isForbiddenAddress(addr)
+            }
+            // IPv4-like: all-numeric/hex labels or a bare integer. Only a
+            // canonical quad may be interpreted — everything else is a
+            // parser-differential trap and is blocked regardless of how
+            // the JVM would read it.
+            if (IPV4_LIKE_RE.matches(host)) {
+                val parts = host.split('.')
+                val canonical = parts.size == 4 && parts.all { p ->
+                    p.length <= 3 && (p.length == 1 || p[0] != '0') &&
+                        (p.toIntOrNull() ?: -1) in 0..255
+                }
+                if (!canonical) return true // fail closed
+                val addr = runCatching { java.net.InetAddress.getByName(host) }.getOrNull()
+                    ?: return true // fail closed
+                return isForbiddenAddress(addr)
+            }
+            // real hostname (contains letters): not an IP literal
+            return false
+        }
     }
 }

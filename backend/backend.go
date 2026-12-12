@@ -64,9 +64,12 @@ func Start(opts Options) (func(), error) {
 	host = opts.Host
 
 	dataDir = opts.DataDir
-	if err := os.MkdirAll(dataDir, 0755); err != nil {
+	// 0700: the data dir holds state.json (session signer references), the
+	// shared eventstore, per-napp storage — none of it for other local users
+	if err := os.MkdirAll(dataDir, 0700); err != nil {
 		return nil, err
 	}
+	_ = os.Chmod(dataDir, 0700) // repair a dir an older build made 0755
 
 	closeStores, err := initSystem(dataDir)
 	if err != nil {
@@ -90,9 +93,13 @@ func Start(opts Options) (func(), error) {
 		CheckForUpdates()
 	}()
 
-	// resume the stored login, or ask for one
+	// resume the stored login — a NIP-55 signer reference, or a persisted
+	// nostrconnect session — or ask for one
 	if stored := StoredLogin(); stored != "" {
 		go Login(stored)
+	} else if storedNostrConnect() {
+		setPhase(PhaseLoading)
+		go resumeNostrConnect()
 	} else {
 		setPhase(PhaseLogin)
 	}

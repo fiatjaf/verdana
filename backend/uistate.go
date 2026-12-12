@@ -42,6 +42,13 @@ type State struct {
 	// doing right now, "" when none is running.
 	LoginStatus string `json:"loginStatus"`
 
+	// NostrConnectURI is the active nostrconnect:// QR-login URI for the
+	// desktop's "scan with a phone signer" flow, NostrConnectExpiry its Unix
+	// expiry seconds. Both are memory-only and cleared on connect, cancel,
+	// timeout and logout.
+	NostrConnectURI    string `json:"nostrConnectUri,omitempty"`
+	NostrConnectExpiry int64  `json:"nostrConnectExpiry,omitempty"`
+
 	// ProfileName and ProfilePicture describe the logged-in user.
 	ProfileName    string `json:"profileName"`
 	ProfilePicture string `json:"profilePicture"`
@@ -173,6 +180,8 @@ type launcherState struct {
 	phase      string
 	loginErr   string
 	loginStat  string
+	ncURI      string
+	ncExpiry   int64
 	profName   string
 	profPic    string
 	pubkey     string
@@ -231,25 +240,27 @@ func Snapshot() State {
 
 	ls.mu.Lock()
 	s := State{
-		Phase:            ls.phase,
-		LoginErr:         ls.loginErr,
-		LoginStatus:      ls.loginStat,
-		ProfileName:      ls.profName,
-		ProfilePicture:   ls.profPic,
-		Pubkey:           ls.pubkey,
-		FetchErr:         ls.fetchErr,
-		Fetching:         ls.fetching,
-		UnhandledAction:  ls.unhandled,
-		Theme:            name,
-		Installed:        append([]Napp(nil), ls.installed...),
-		Discovery:        append([]Napp(nil), ls.discovery...),
-		Contacts:         append([]Napp(nil), ls.contacts...),
-		Mine:             append([]Napp(nil), ls.mine...),
-		ContactsFetching: ls.contactsFetching,
-		Dev:              append([]Napp(nil), ls.dev...),
-		DevErr:           ls.devErr,
-		DevLoading:       ls.devLoading,
-		Busy:             make([]string, 0, len(ls.busy)),
+		Phase:              ls.phase,
+		LoginErr:           ls.loginErr,
+		LoginStatus:        ls.loginStat,
+		NostrConnectURI:    ls.ncURI,
+		NostrConnectExpiry: ls.ncExpiry,
+		ProfileName:        ls.profName,
+		ProfilePicture:     ls.profPic,
+		Pubkey:             ls.pubkey,
+		FetchErr:           ls.fetchErr,
+		Fetching:           ls.fetching,
+		UnhandledAction:    ls.unhandled,
+		Theme:              name,
+		Installed:          append([]Napp(nil), ls.installed...),
+		Discovery:          append([]Napp(nil), ls.discovery...),
+		Contacts:           append([]Napp(nil), ls.contacts...),
+		Mine:               append([]Napp(nil), ls.mine...),
+		ContactsFetching:   ls.contactsFetching,
+		Dev:                append([]Napp(nil), ls.dev...),
+		DevErr:             ls.devErr,
+		DevLoading:         ls.devLoading,
+		Busy:               make([]string, 0, len(ls.busy)),
 	}
 	for id := range ls.busy {
 		s.Busy = append(s.Busy, id)
@@ -415,10 +426,6 @@ func setLoginErr(msg string) {
 	notifyState()
 }
 
-// LoginFailed puts a login error on the login screen, for a platform whose
-// part of a login failed.
-func LoginFailed(msg string) { setLoginErr(msg) }
-
 // setLoginStatus shows how a long login is going (and that the last error
 // is no longer the news).
 func setLoginStatus(msg string) {
@@ -427,6 +434,16 @@ func setLoginStatus(msg string) {
 	if msg != "" {
 		ls.loginErr = ""
 	}
+	ls.mu.Unlock()
+	notifyState()
+}
+
+// setNostrConnectPanel publishes (or clears, with "" and 0) the active
+// nostrconnect:// QR login on the launcher state.
+func setNostrConnectPanel(uri string, expiry int64) {
+	ls.mu.Lock()
+	ls.ncURI = uri
+	ls.ncExpiry = expiry
 	ls.mu.Unlock()
 	notifyState()
 }

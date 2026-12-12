@@ -98,6 +98,10 @@ data class Prompt(
     // instance is the window the prompt belongs over, when a napp fired it.
     // Blank for questions the launcher asked itself.
     val instance: String = "",
+    // answerToken is the secret the answer goes back with (the prompt's
+    // answerToken from the backend): an answer without it is dropped, so a
+    // forged one — an id guessed inside a napp — settles nothing.
+    val answerToken: String = "",
     // countdown, in milliseconds, is how long a picker waits before it
     // picks the default option by itself; 0 waits for the user
     val countdown: Long = 0,
@@ -177,7 +181,7 @@ data class LauncherState(
     // the last action fired with no napp to handle it, until dismissed: the
     // launcher offers to look for one in Explore (see UnhandledNotice)
     val unhandledAction: String = "",
-    val readAuth: Boolean = true,
+    val readAuth: Boolean = false,
     // what napps get when they ask to sign or publish and the user has not
     // answered for them: "ask", "allow" or "deny"
     val signPolicy: String = "ask",
@@ -224,7 +228,7 @@ fun parseState(json: String): LauncherState {
         fetching = o.optBoolean("fetching"),
         theme = o.optString("theme", "light"),
         unhandledAction = o.optString("unhandledAction"),
-        readAuth = o.optBoolean("readAuth", true),
+        readAuth = o.optBoolean("readAuth", false),
         signPolicy = o.optString("signPolicy", "ask"),
         publishPolicy = o.optString("publishPolicy", "ask"),
         openLinks = o.optString("openLinks", "no"),
@@ -318,6 +322,7 @@ fun parsePrompt(json: String): Prompt? {
         },
         instance = o.optString("instance"),
         countdown = o.optLong("countdown"),
+        answerToken = o.optString("answerToken"),
     )
 }
 

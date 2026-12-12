@@ -32,6 +32,10 @@ const (
 	PermSaveFile Permission = "save_file"
 	PermCopyText Permission = "copy_text"
 
+	// PermDeleteEvents is nostrdb.remove: the only destructive write into
+	// the shared local event store.
+	PermDeleteEvents Permission = "delete_events"
+
 	// PermDevInstall is napp.dev.installLocal installing a napp's files as a
 	// local napp, for napps that declare `requires: ["dev"]`.
 	PermDevInstall Permission = "dev_install"
@@ -82,10 +86,26 @@ func (k RuleKey) String() string {
 }
 
 // ruleID is the key as state.json files it. Napp ids and action names are
-// whatever the network said, so the parts are joined with a separator neither
-// can hold rather than with a readable one.
+// network-controlled, so embedded \x1f bytes are stripped before joining to
+// prevent a crafted napp id or subject from colliding with another key.
+func escapeKeyPart(s string) string {
+	return strings.NewReplacer("%", "%25", "\x1f", "%1F").Replace(s)
+}
+
+func unescapeKeyPart(s string) string {
+	return strings.NewReplacer("%1F", "\x1f", "%25", "%").Replace(s)
+}
+
 func (k RuleKey) ruleID() string {
-	return strings.Join([]string{k.Napp, string(k.Permission), k.Subject}, "\x1f")
+	// injective: parts are percent-escaped before joining on \x1f, so no
+	// pair of distinct keys can serialize to the same id (the old strip-\x1f
+	// scheme mapped a\x1f and a to the same rule). Rules saved by older
+	// builds keep their old ids and simply re-prompt.
+	return strings.Join([]string{
+		escapeKeyPart(k.Napp),
+		escapeKeyPart(string(k.Permission)),
+		escapeKeyPart(k.Subject),
+	}, "\x1f")
 }
 
 func ruleKeyFromID(id string) RuleKey {
@@ -93,7 +113,14 @@ func ruleKeyFromID(id string) RuleKey {
 	for len(parts) < 3 {
 		parts = append(parts, "")
 	}
-	return RuleKey{Napp: parts[0], Permission: Permission(parts[1]), Subject: parts[2]}
+	// unescape what ruleID escaped, so ids containing % or \x1f round-trip
+	// (rules saved by older builds used the lossy strip scheme; those keys
+	// simply do not match anymore and re-prompt)
+	return RuleKey{
+		Napp:       unescapeKeyPart(parts[0]),
+		Permission: Permission(unescapeKeyPart(parts[1])),
+		Subject:    unescapeKeyPart(parts[2]),
+	}
 }
 
 // Rule is what an answer says: the verdict, plus the napp a dispatch should
@@ -135,7 +162,9 @@ func lookupRule(key RuleKey) (Rule, bool) {
 		return r, true
 	}
 	if r, ok := storedRule(key); ok {
-		return r, true
+		if !(key.Permission == PermDevInstall && r.Decision == DecisionAllow) {
+			return r, true
+		}
 	}
 	if d := NappPolicy(key.Permission); d != DecisionAsk {
 		return Rule{Decision: d}, true
@@ -152,6 +181,11 @@ func lookupRule(key RuleKey) (Rule, bool) {
 // saved answer does replace the session's, which would otherwise keep shadowing
 // it for the rest of the run.
 func remember(key RuleKey, r Rule, scope Scope) {
+	// PermDevInstall installs executable napp code on disk; cap "always allow"
+	// to this session so a single click never survives across restarts.
+	if key.Permission == PermDevInstall && r.Decision == DecisionAllow && scope == ScopeAlways {
+		scope = ScopeSession
+	}
 	switch scope {
 	case ScopeSession:
 		setSessionRule(key, r)
@@ -171,6 +205,13 @@ func setSessionRule(key RuleKey, r Rule) {
 
 func clearSessionRule(key RuleKey) {
 	sessionRules.Delete(key.ruleID())
+}
+
+// clearAllSessionRules drops every in-memory session permission rule (called
+// on Logout so a subsequent account does not inherit the previous user's
+// session grants).
+func clearAllSessionRules() {
+	sessionRules.Clear()
 }
 
 func storedRule(key RuleKey) (Rule, bool) {

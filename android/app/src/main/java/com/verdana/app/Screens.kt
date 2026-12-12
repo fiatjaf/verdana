@@ -207,9 +207,7 @@ fun LoginScreen(activity: MainActivity, st: LauncherState) {
             Text("Log in")
         }
         Spacer(Modifier.height(26.dp))
-        OutlinedButton(onClick = { activity.loginWithGoogle() }, modifier = Modifier.fillMaxWidth()) {
-            Text("Log in with Google", color = theme.fg)
-        }
+
         if (st.loginStatus.isNotBlank()) {
             Spacer(Modifier.height(8.dp))
             Text(st.loginStatus, color = theme.subtle, style = MaterialTheme.typography.bodySmall)
@@ -976,7 +974,7 @@ private fun rememberNappIcon(activity: MainActivity, napp: Napp): ImageBitmap? {
     LaunchedEffect(napp.id, hash) {
         if (bitmap == null && hash.isNotBlank()) {
             activity.loadIcon(napp) { bytes ->
-                val img = bytes?.decodeBitmap()
+                val img = bytes?.decodeSafeImageBitmap()
                 if (img != null) iconCache[hash] = img
                 bitmap = img
             }
@@ -1583,9 +1581,6 @@ private fun Napp.iconHash(): String = paths.firstOrNull { p ->
     icon.isNotBlank() && p.path.trimStart('/') == icon.trimStart('/')
 }?.sha256 ?: ""
 
-private fun ByteArray.decodeBitmap(): ImageBitmap? =
-    BitmapFactory.decodeByteArray(this, 0, size)?.asImageBitmap()
-
 @Composable
 private fun NappIcon(img: ImageBitmap?, theme: Theme, size: Int) {
     val shape = RoundedCornerShape(6.dp)
@@ -1623,20 +1618,7 @@ fun Avatar(url: String, theme: Theme, size: Int) {
     }
 }
 
-// fetchImageBitmap pulls a profile picture off the web once. Call it from a
-// background dispatcher only.
-private fun fetchImageBitmap(url: String): ImageBitmap? = try {
-    val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-    conn.connectTimeout = 8000
-    conn.readTimeout = 8000
-    conn.instanceFollowRedirects = true
-    if (conn.responseCode == 200) {
-        val bytes = conn.inputStream.use { it.readBytes() }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-    } else null
-} catch (_: Exception) {
-    null
-}
+
 
 @Composable
 internal fun outlinedColors(theme: Theme) = OutlinedTextFieldDefaults.colors(
@@ -2062,7 +2044,7 @@ fun NappDetailScreen(
             LaunchedEffect(napp.id, hash) {
                 if (bitmap == null && hash.isNotBlank()) {
                     activity.loadIcon(napp) { bytes ->
-                        val img = bytes?.decodeBitmap()
+                        val img = bytes?.decodeSafeImageBitmap()
                         if (img != null) iconCache[hash] = img
                         bitmap = img
                     }

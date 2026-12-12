@@ -47,7 +47,12 @@ func startSubscription(ctx context.Context, ci *Instance, p subscribeParams) err
 	filters := make(map[string]nostr.Filter, len(p.Relays))
 	for _, url := range p.Relays {
 		if url = strings.TrimSpace(url); url != "" {
-			filters[nostr.NormalizeURL(url)] = p.Filter
+			normalized := nostr.NormalizeURL(url)
+			if err := isAllowedRelayURL(ctx, normalized); err != nil {
+				log.Warn().Err(err).Str("relay", normalized).Msg("refused subscription to forbidden relay address")
+				continue
+			}
+			filters[normalized] = p.Filter
 		}
 	}
 	if len(filters) == 0 {
@@ -78,10 +83,12 @@ func startOutboxSubscription(ctx context.Context, ci *Instance, p outboxParams) 
 		slots <- struct{}{}
 		go func() {
 			defer func() { <-slots; wg.Done() }()
-			relays := sys.FetchOutboxRelays(ctx, pk, 2)
+			// outbox relays come from each author's own kind:10002 — remote,
+			// attacker-influenceable content — so they meet the same SSRF
+			// guard a direct napp-named relay list does
+			relays := filterAllowedRelayURLs(ctx, sys.FetchOutboxRelays(ctx, pk, 2))
 			mu.Lock()
 			for _, url := range relays {
-				url = nostr.NormalizeURL(url)
 				authorsByRelay[url] = append(authorsByRelay[url], pk)
 			}
 			mu.Unlock()
@@ -210,7 +217,7 @@ func (s *subscription) drive(ctx context.Context, url string, filter nostr.Filte
 						s.relayEosed()
 					}
 				case reason := <-sub.ClosedReason:
-					if strings.HasPrefix(reason, "auth-required:") && sys.Pool.AuthRequiredHandler != nil && !hasAuthed {
+					if strings.HasPrefix(reason, "auth-required:") && ReadAuth() && !hasAuthed {
 						if err := relay.Auth(ctx, sys.Pool.AuthRequiredHandler); err == nil {
 							hasAuthed = true
 							goto subscribe

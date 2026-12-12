@@ -114,6 +114,8 @@ func paletteByName(name string) themePalette {
 }
 
 func currentTheme() themePalette {
+	themeMu.Lock()
+	defer themeMu.Unlock()
 	return curTheme
 }
 
@@ -122,7 +124,9 @@ func currentTheme() themePalette {
 // start already themed.
 func applyStoredTheme() {
 	p := paletteByName(backend.ThemeName())
+	themeMu.Lock()
 	curTheme = p
+	themeMu.Unlock()
 	backend.SetTheme(p.name, p.varsJSON())
 }
 
@@ -178,11 +182,13 @@ func (p themePalette) varsJSON() string {
 func setTheme(name string) {
 	p := paletteByName(name)
 
+	themeMu.Lock()
 	if curTheme.name == p.name {
+		themeMu.Unlock()
 		return
 	}
-
 	curTheme = p
+	themeMu.Unlock()
 
 	if gioWin != nil {
 		gioWin.Invalidate()

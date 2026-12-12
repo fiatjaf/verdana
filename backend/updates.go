@@ -84,10 +84,13 @@ func checkAllUpdates(napps []Napp) map[string]Napp {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
-	// what a newer version must beat: the created_at of what we know
-	known := make(map[string]nostr.Timestamp, len(napps))
+	// what a newer version must beat: the full napp of what we know. The
+	// id's author part is a 16-hex prefix, so every check here is on the
+	// FULL pubkey and kind — a lookalike event from another author with the
+	// same d tag must never count as an update.
+	known := make(map[string]Napp, len(napps))
 	for _, n := range napps {
-		known[n.ID] = n.CreatedAt
+		known[n.ID] = n
 	}
 	found := make(map[string]Napp, len(napps))
 
@@ -96,13 +99,19 @@ func checkAllUpdates(napps []Napp) map[string]Napp {
 		ds = append(ds, n.D)
 	}
 
+	isUpdateOf := func(candidate, current Napp) bool {
+		return candidate.Author == current.Author &&
+			candidate.KindOf() == current.KindOf() &&
+			candidate.CreatedAt > current.CreatedAt
+	}
+
 	for re := range sys.Pool.FetchMany(ctx, Relays(), nostr.Filter{
 		Kinds: []nostr.Kind{KindWeb, KindWasm},
 		Tags:  nostr.TagMap{"d": ds},
 	}, nostr.SubscriptionOptions{}) {
 		napp := nappFromEvent(re.Event)
-		if ts, exists := known[napp.ID]; exists && ts < napp.CreatedAt {
-			known[napp.ID] = napp.CreatedAt
+		if cur, exists := known[napp.ID]; exists && isUpdateOf(napp, cur) {
+			known[napp.ID] = napp
 			found[napp.ID] = napp
 		}
 	}
@@ -119,8 +128,8 @@ func checkAllUpdates(napps []Napp) map[string]Napp {
 
 		if re != nil {
 			napp := nappFromEvent(re.Event)
-			if ts, exists := known[napp.ID]; exists && ts < napp.CreatedAt {
-				known[napp.ID] = napp.CreatedAt
+			if cur, exists := known[napp.ID]; exists && isUpdateOf(napp, cur) {
+				known[napp.ID] = napp
 				found[napp.ID] = napp
 			}
 		}
@@ -181,6 +190,15 @@ func UpdateAll() {
 // setBusy held. newer needs the full event shape; Paths and Servers are the
 // parts that matter for the download itself.
 func applyUpdate(current, newer Napp) {
+	// the update was resolved against the full author pubkey and kind (see
+	// checkAllUpdates); this is the last-line guard on the values actually
+	// applied
+	// fail closed: a current napp with no author must never adopt one
+	if !current.HasAuthor() || newer.Author != current.Author || newer.KindOf() != current.KindOf() {
+		SetFetchErr("update refused: author or kind mismatch")
+		log.Warn().Str("napp", current.ID).Msg("refused update: author or kind mismatch")
+		return
+	}
 	base := nappBaseDir(current.ID)
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
@@ -224,32 +242,15 @@ func newerVersion(n Napp) *Napp {
 		return &latest
 	}
 
-	if ts, ok := updateCache.Get(n.ID); ok && ts > n.CreatedAt {
-		if evt := fetchCurrentEvent(n.Author, n.D); evt != nil {
-			nn := nappFromEvent(*evt)
-			if nn.CreatedAt > n.CreatedAt {
-				return &nn
-			}
-		}
-		return nil
-	}
-
-	// nothing cached: ask the relays right now
-	if found := checkAllUpdates([]Napp{n}); len(found) > 0 {
-		if ts, ok := updateCache.Get(n.ID); ok && ts > n.CreatedAt {
-			if evt := fetchCurrentEvent(n.Author, n.D); evt != nil {
-				nn := nappFromEvent(*evt)
-				if nn.CreatedAt > n.CreatedAt {
-					return &nn
-				}
-			}
-		}
+	// ask the relays right now; checkAllUpdates verifies the full author
+	// pubkey and kind of anything it returns. (updateCache was never
+	// populated anywhere — dead path removed.)
+	if upd, ok := checkAllUpdates([]Napp{n})[n.ID]; ok && upd.CreatedAt > n.CreatedAt {
+		return &upd
 	}
 	return nil
 }
 
-// fetchCurrentEvent fetches the current kind:35130/35131 of a napp from its
-// author's outbox relays (falling back to the discovery relays).
 func fetchCurrentEvent(author nostr.PubKey, d string) *nostr.Event {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -272,9 +273,6 @@ func fetchCurrentEvent(author nostr.PubKey, d string) *nostr.Event {
 	}
 	return nil
 }
-
-// updateCache remembers newest created_at seen per napp id from last complete check round.
-var updateCache = mustNewCache[string, nostr.Timestamp](4096)
 
 // ─── helpers ─────────────────────────────────────────────────────
 func nappAuthors(napps []Napp) []nostr.PubKey {
